@@ -2,9 +2,12 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 from src.inference import (
+    NIVEIS_HIERARQUICOS,
     prever_perfil,
     buscar_demanda_reversa,
     buscar_serie_historica_rs,
+    buscar_evolucao_salario_escolaridade,
+    buscar_distribuicao_hierarquica_rs,
     obter_municipios_disponiveis,
     obter_periodos_disponiveis,
 )
@@ -64,6 +67,12 @@ with tab1:
                     "Comércio e Serviços",
                 ],
             )
+            nivel_hierarquico = st.selectbox(
+                "Nível Hierárquico Alvo (CBO 2002)",
+                NIVEIS_HIERARQUICOS,
+                index=0,
+                help="Filtra a inferência pela estrutura hierárquica oficial da CBO (Operacional, Técnico, Analista ou Gestão).",
+            )
             modo_neutro = st.checkbox(
                 "Ativar Modo Neutro (mitigar viés histórico de gênero na predição)",
                 value=False,
@@ -78,6 +87,7 @@ with tab1:
                 "sexo": sexo,
                 "escolaridade": escolaridade,
                 "area_interesse": area_interesse,
+                "nivel_hierarquico": nivel_hierarquico,
                 "modo_neutro": modo_neutro,
             }
             resultado = prever_perfil(payload)
@@ -86,7 +96,7 @@ with tab1:
             tag_modo = " | 🛡️ Modo Neutro Ativo" if modo_neutro else ""
             st.success(f"Inferência concluída com base nos dados reais de **{municipio}** ({escolaridade}){tag_modo}.")
 
-            # Destaque da Ocupação Principal (Nome completo + Código CBO)
+            # Destaque da Ocupação Principal (Nome completo + Código CBO + Nível Hierárquico)
             top1 = df_top.iloc[0]
             tendencia = top1["tendencia_salario_pct"]
             sinal = "+" if tendencia > 0 else ""
@@ -94,19 +104,21 @@ with tab1:
             st.markdown(
                 f"""
                 <div style="background-color: #1E2530; padding: 14px 18px; border-radius: 8px; border-left: 4px solid #00C896; margin-bottom: 14px;">
-                    <span style="font-size: 13px; color: #9BA3AF; text-transform: uppercase; letter-spacing: 0.5px;">Ocupação Mais Provável — CBO {top1['cbo_codigo']}</span><br>
+                    <span style="font-size: 13px; color: #9BA3AF; text-transform: uppercase; letter-spacing: 0.5px;">
+                        Ocupação Mais Provável — CBO {top1['cbo_codigo']} • {top1['nivel_hierarquico']}
+                    </span><br>
                     <span style="font-size: 20px; font-weight: 700; color: #FFFFFF;">{top1['ocupacao_limpa']}</span>
                 </div>
                 """,
                 unsafe_allow_html=True,
             )
 
-            # Métricas de destaque com Tendência Salarial (Trimestral)
+            # Métricas de destaque
             m1, m2, m3 = st.columns(3)
             m1.metric(
                 label="Afinidade com o Perfil",
                 value=f"{top1['probabilidade']*100:.1f}%",
-                delta=f"CBO {top1['cbo_codigo']}",
+                delta=f"{top1['nivel_hierarquico']}",
                 delta_color="off",
                 help=f"Família Ocupacional CBO {top1['cbo_codigo']}: {top1['ocupacao_limpa']}",
             )
@@ -122,33 +134,37 @@ with tab1:
                 delta="Volume observado",
             )
 
-            # Gráfico de barras das Top 5 ocupações
+            # Gráfico de barras das Top 5 ocupações colorido por Nível Hierárquico
             fig = px.bar(
                 df_top,
                 x="probabilidade",
                 y="ocupacao",
+                color="nivel_hierarquico",
                 orientation="h",
                 text=df_top["probabilidade"].apply(lambda x: f"{x*100:.1f}%"),
-                title="Top 5 Ocupações (CBO) Inferidas pelo Modelo (RandomForest RS)",
-                labels={"probabilidade": "Probabilidade Estimada", "ocupacao": "Ocupação (CBO)"},
+                title="Top 5 Ocupações (CBO) Inferidas pelo Modelo por Nível Hierárquico",
+                labels={
+                    "probabilidade": "Probabilidade Estimada",
+                    "ocupacao": "Ocupação (CBO)",
+                    "nivel_hierarquico": "Nível Hierárquico",
+                },
             )
-            fig.update_layout(yaxis=dict(autorange="reversed"), height=330)
+            fig.update_layout(yaxis=dict(autorange="reversed"), height=340)
             st.plotly_chart(fig, use_container_width=True)
 
-            # Bloco de Tradução Prática para a vida do estudante
+            # Bloco de Tradução Prática
             maior_volume = df_top.sort_values(by="saldo_vagas_12m", ascending=False).iloc[0]
             with st.expander("💡 O que esses números significam na prática para você?", expanded=True):
                 st.markdown(
-                    f"- **Alvo Principal:** Seu perfil tem maior afinidade estatística com **{top1['ocupacao_limpa']}** (CBO {top1['cbo_codigo']}).\n"
-                    f"- **Porta de Entrada Rápida:** Entre as 5 ocupações correlatas ao seu perfil, a que apresenta maior giro de contratações no RS é **{maior_volume['ocupacao_limpa']}** ({maior_volume['saldo_vagas_12m']:,} admissões registradas).\n"
+                    f"- **Alvo Principal:** Seu perfil tem maior afinidade estatística com **{top1['ocupacao_limpa']}** (CBO {top1['cbo_codigo']} — nível **{top1['nivel_hierarquico']}**).\n"
+                    f"- **Porta de Entrada Rápida:** Entre as ocupações correlatas ao seu perfil, a que apresenta maior giro de contratações no RS é **{maior_volume['ocupacao_limpa']}** ({maior_volume['saldo_vagas_12m']:,} admissões registradas).\n"
                     f"- **Termômetro de Remuneração:** A estimativa de **R$ {top1['salario_estimado']:,.2f}** reflete o padrão real de contratação declarado pelas empresas no Novo CAGED para o seu grau de instrução e município."
                 )
 
-            # Trilha gerada por IA com selo de status em tempo real
             if resultado.get("gemini_ativo"):
-                st.caption("✨ Trilha de capacitação gerada em tempo real via **Google Gemini 2.5 Flash**")
+                st.caption("✨ Trilha de capacitação gerada em tempo real via **Google Gemini**")
             else:
-                st.caption("ℹ️ Modo Contingência Local (Configure a `GEMINI_API_KEY` nos Secrets para ativar a IA Generativa em tempo real)")
+                st.caption("ℹ️ Modo Contingência Local (Verifique o diagnóstico abaixo)")
 
             st.info(resultado["trilha_recomendada"])
         else:
@@ -273,7 +289,7 @@ with tab2:
             title=f"Evolução Trimestral do Saldo de Vagas (RS) — {area_radar}",
             labels={"periodo": "Trimestre", "saldo_vagas": "Saldo Líquido de Admissões"},
         )
-        fig_hist_vagas.update_layout(height=280)
+        fig_hist_vagas.update_layout(height=300)
         st.plotly_chart(fig_hist_vagas, use_container_width=True)
 
     with h2:
@@ -285,8 +301,46 @@ with tab2:
             title=f"Evolução do Salário Médio de Admissão (R$) — {area_radar}",
             labels={"periodo": "Trimestre", "salario_medio_admissao": "Salário Médio (R$)"},
         )
-        fig_hist_sal.update_layout(height=280)
+        fig_hist_sal.update_layout(height=300)
         st.plotly_chart(fig_hist_sal, use_container_width=True)
+
+    # Novo Bloco: Evolução Salarial por Escolaridade + Distribuição Hierárquica
+    st.divider()
+    e1, e2 = st.columns([3, 2])
+    with e1:
+        df_esc = pd.DataFrame(buscar_evolucao_salario_escolaridade(area_radar))
+        fig_esc = px.line(
+            df_esc,
+            x="periodo",
+            y="salario_medio",
+            color="escolaridade",
+            markers=True,
+            title=f"Evolução do Salário de Entrada por Escolaridade (RS) — {area_radar}",
+            labels={
+                "periodo": "Trimestre",
+                "salario_medio": "Salário Médio de Entrada (R$)",
+                "escolaridade": "Grau de Instrução",
+            },
+        )
+        fig_esc.update_layout(height=340)
+        st.plotly_chart(fig_esc, use_container_width=True)
+
+    with e2:
+        df_hier = pd.DataFrame(buscar_distribuicao_hierarquica_rs(area_radar))
+        fig_hier = px.bar(
+            df_hier,
+            x="total_admissoes",
+            y="nivel_hierarquico",
+            orientation="h",
+            text=df_hier["salario_medio"].apply(lambda x: f"R$ {x:,.0f}"),
+            title=f"Admissões & Salário por Nível Hierárquico — {area_radar}",
+            labels={
+                "total_admissoes": "Admissões Observadas (RS)",
+                "nivel_hierarquico": "Nível CBO 2002",
+            },
+        )
+        fig_hier.update_layout(yaxis=dict(autorange="reversed"), height=340)
+        st.plotly_chart(fig_hier, use_container_width=True)
 
 # ==========================================
 # ABA 3: DOCUMENTAÇÃO E ODS 8
@@ -298,6 +352,6 @@ with tab3:
     * **Fonte de Dados:** Microdados oficiais do Novo CAGED (Ministério do Trabalho e Emprego) — últimos 12 meses do Rio Grande do Sul, enriquecidos com coordenadas municipais do IBGE e nomenclatura oficial da CBO 2002.
     * **Arquitetura Híbrida de IA:** 
       * **Machine Learning Supervisionado:** Modelos `RandomForestClassifier` (classificação multiclasse das Top 5 famílias CBO) e `RandomForestRegressor` (estimativa salarial de entrada) validados temporalmente.
-      * **IA Generativa:** Integração com `Google Gemini API` para planos de capacitação personalizados.
+      * **IA Generativa:** Integração via REST API com `Google Gemini` (descoberta dinâmica de modelos ativos) para planos de capacitação personalizados.
       * **Ética e Mitigação de Viés:** Funcionalidade de **Modo Neutro**, que realiza inferência contrafactual igualando os pesos de gênero para evitar a reprodução de disparidades históricas do mercado.
     """)
