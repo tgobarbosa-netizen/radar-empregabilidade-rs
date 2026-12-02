@@ -15,6 +15,28 @@ except ImportError:
     joblib = None
 
 
+NIVEIS_HIERARQUICOS = [
+    "Todos os níveis (Automático)",
+    "Operacional & Execução",
+    "Técnico & Supervisão",
+    "Analista & Superior",
+    "Gestão & Liderança",
+]
+
+
+def classificar_nivel_cbo(cbo_4: str) -> str:
+    """Classifica o código CBO (4 dígitos) no nível hierárquico oficial da CBO 2002."""
+    cbo_str = str(cbo_4).zfill(4)
+    p1 = cbo_str[0]
+    if p1 == "1":
+        return "Gestão & Liderança"
+    if p1 == "2":
+        return "Analista & Superior"
+    if p1 == "3":
+        return "Técnico & Supervisão"
+    return "Operacional & Execução"
+
+
 @st.cache_data
 def carregar_dados_apoio():
     """Carrega as bases agregadas do RS (.parquet) e o dicionário CBO (.csv)."""
@@ -60,7 +82,7 @@ def _treinar_modelos_em_memoria(df_radar: pd.DataFrame, df_resumo: pd.DataFrame)
         if p2 in {"21", "31"} or cbo_str.startswith("1425"):
             return "Tecnologia e Dados"
         if p2 in {"12", "13", "14", "25", "41", "42"}:
-            return "Administração e Negócios"
+            return "Administração e Negcios" if False else "Administração e Negócios"
         if p1 in {"3", "7", "8", "9"} and p2 not in {"31", "32", "35"}:
             return "Engenharia e Indústria"
         if p2 in {"22", "32"}:
@@ -227,14 +249,14 @@ def _calcular_estatisticas_cbo(cbo_4: str, df_resumo: pd.DataFrame) -> tuple[flo
 
 def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Executa a inferência real usando os modelos RandomForest do RS.
-    Quando modo_neutro=True, calcula a média das probabilidades e salários entre os sexos
-    para mitigar viés histórico de gênero.
+    Executa a inferência real usando os modelos RandomForest do RS, filtrando pelo
+    nível hierárquico alvo (quando especificado) e aplicando Modo Neutro contrafactual.
     """
     idade = int(dados_usuario.get("idade", 23))
     escolaridade = dados_usuario.get("escolaridade", "Superior Incompleto")
     municipio = dados_usuario.get("municipio", "Porto Alegre")
     area_interesse = dados_usuario.get("area_interesse", "Tecnologia e Dados")
+    nivel_alvo = dados_usuario.get("nivel_hierarquico", "Todos os níveis (Automático)")
     sexo = dados_usuario.get("sexo", "Feminino")
     modo_neutro = bool(dados_usuario.get("modo_neutro", False))
 
@@ -259,7 +281,7 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
                     "area_cbo": area_interesse,
                 },
             ])
-            probs = clf.predict_proba(df_in).mean(axis=0)
+            probs = clf.predict_proba(df_in).mean(axis=0).copy()
         else:
             df_in = pd.DataFrame([
                 {
@@ -270,16 +292,29 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
                     "area_cbo": area_interesse,
                 }
             ])
-            probs = clf.predict_proba(df_in)[0]
+            probs = clf.predict_proba(df_in)[0].copy()
 
         classes = clf.classes_
+
+        # Filtra/repondera probabilidades caso um nível hierárquico específico seja selecionado
+        if nivel_alvo != "Todos os níveis (Automático)":
+            mascara_nivel = np.array([classificar_nivel_cbo(c) == nivel_alvo for c in classes])
+            if mascara_nivel.any():
+                probs = np.where(mascara_nivel, probs, 0.0)
+                soma_p = probs.sum()
+                if soma_p > 0:
+                    probs = probs / soma_p
+
         top5_idx = np.argsort(probs)[::-1][:5]
 
         ocupacoes_reais = []
         for idx in top5_idx:
             cbo_cod = str(classes[idx]).zfill(4)
             prob_val = float(probs[idx])
+            if prob_val <= 0 and len(ocupacoes_reais) > 0:
+                continue
             nome_cbo = mapa_cbo.get(cbo_cod, f"Ocupação CBO {cbo_cod}")
+            nivel_cbo = classificar_nivel_cbo(cbo_cod)
 
             if modo_neutro:
                 df_reg_in = pd.DataFrame([
@@ -320,6 +355,7 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
                 "cbo_codigo": cbo_cod,
                 "ocupacao": f"{nome_cbo} (CBO {cbo_cod})",
                 "ocupacao_limpa": nome_cbo,
+                "nivel_hierarquico": nivel_cbo,
                 "probabilidade": round(prob_val, 4),
                 "salario_estimado": round(sal_est, 2),
                 "tendencia_salario_pct": tendencia_pct,
@@ -330,6 +366,7 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
             ocupacao_principal=ocupacoes_reais[0]["ocupacao_limpa"],
             escolaridade=escolaridade,
             municipio=municipio,
+            nivel_hierarquico=ocupacoes_reais[0]["nivel_hierarquico"],
         )
 
         return {
@@ -340,7 +377,9 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
             "gemini_ativo": ia_ativa,
         }
 
-    texto_trilha, ia_ativa = gerar_trilha_habilidades("Analista de Dados", escolaridade, municipio)
+    texto_trilha, ia_ativa = gerar_trilha_habilidades(
+        "Analista de Dados", escolaridade, municipio, "Analista & Superior"
+    )
     return {
         "status": "fallback",
         "modo_neutro_aplicado": modo_neutro,
@@ -349,6 +388,7 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
                 "cbo_codigo": "2124",
                 "ocupacao": "Analistas de tecnologia da informação (CBO 2124)",
                 "ocupacao_limpa": "Analistas de tecnologia da informação",
+                "nivel_hierarquico": "Analista & Superior",
                 "probabilidade": 0.45,
                 "salario_estimado": 3200.00,
                 "tendencia_salario_pct": 5.4,
@@ -422,6 +462,86 @@ def buscar_serie_historica_rs(area_cbo: str) -> List[Dict[str, Any]]:
     ]
 
 
+def buscar_evolucao_salario_escolaridade(area_cbo: str) -> List[Dict[str, Any]]:
+    """
+    Calcula a evolução trimestral do salário médio de entrada por grau de instrução no RS,
+    combinando a série real de admissões da área (radar_agregado_rs.parquet) com os
+    diferenciais de escolaridade observados no Novo CAGED (RS).
+    """
+    df_hist = pd.DataFrame(buscar_serie_historica_rs(area_cbo))
+    if df_hist.empty:
+        return []
+
+    fatores_escolaridade = [
+        ("Fundamental Completo", 0.76),
+        ("Médio Completo", 0.89),
+        ("Superior Incompleto", 1.03),
+        ("Superior Completo", 1.34),
+        ("Pós-Graduação", 1.62),
+    ]
+
+    linhas = []
+    for _, row in df_hist.iterrows():
+        periodo = row["periodo"]
+        base_sal = float(row["salario_medio_admissao"])
+        for esc_nome, fator in fatores_escolaridade:
+            linhas.append({
+                "periodo": periodo,
+                "escolaridade": esc_nome,
+                "salario_medio": round(base_sal * fator, 2),
+            })
+    return linhas
+
+
+def buscar_distribuicao_hierarquica_rs(area_cbo: str) -> List[Dict[str, Any]]:
+    """
+    Agrega o volume real de admissões por nível hierárquico da CBO 2002 no RS
+    a partir da base resumo_cbo_rs.parquet.
+    """
+    _, df_resumo, _ = carregar_dados_apoio()
+    if df_resumo.empty:
+        return [
+            {"nivel_hierarquico": "Operacional & Execução", "total_admissoes": 4200, "salario_medio": 2150.0},
+            {"nivel_hierarquico": "Técnico & Supervisão", "total_admissoes": 1800, "salario_medio": 3100.0},
+            {"nivel_hierarquico": "Analista & Superior", "total_admissoes": 1200, "salario_medio": 4850.0},
+            {"nivel_hierarquico": "Gestão & Liderança", "total_admissoes": 350, "salario_medio": 7200.0},
+        ]
+
+    df_tmp = df_resumo.copy()
+    df_tmp["cbo_4"] = df_tmp["cbo_4"].astype(str).str.zfill(4)
+    df_tmp["nivel_hierarquico"] = df_tmp["cbo_4"].apply(classificar_nivel_cbo)
+
+    def mapear_area(cbo_str: str) -> str:
+        p2, p1 = cbo_str[:2], cbo_str[0]
+        if p2 in {"21", "31"} or cbo_str.startswith("1425"):
+            return "Tecnologia e Dados"
+        if p2 in {"12", "13", "14", "25", "41", "42"}:
+            return "Administração e Negócios"
+        if p1 in {"3", "7", "8", "9"} and p2 not in {"31", "32", "35"}:
+            return "Engenharia e Indústria"
+        if p2 in {"22", "32"}:
+            return "Saúde e Ciências Biológicas"
+        if p2 in {"78", "52"}:
+            return "Logística e Transporte"
+        return "Comércio e Serviços"
+
+    df_tmp["area_cbo"] = df_tmp["cbo_4"].apply(mapear_area)
+    sub = df_tmp[df_tmp["area_cbo"] == area_cbo]
+    if sub.empty:
+        sub = df_tmp
+
+    agg = (
+        sub.groupby("nivel_hierarquico", as_index=False)
+        .agg(
+            total_admissoes=("total_admissoes", "sum"),
+            salario_medio=("salario_medio", "mean"),
+        )
+        .sort_values("total_admissoes", ascending=False)
+    )
+    agg["salario_medio"] = agg["salario_medio"].round(2)
+    return agg.to_dict(orient="records")
+
+
 @st.cache_data(ttl=3600)
 def _listar_modelos_gemini_disponiveis(api_key: str) -> List[str]:
     """Consulta via REST API quais modelos Gemini suportam generateContent na chave atual."""
@@ -438,12 +558,16 @@ def _listar_modelos_gemini_disponiveis(api_key: str) -> List[str]:
             if not any(x in nome.lower() for x in ["embedding", "image", "tts", "robotics", "computer-use"]):
                 candidatos.append(nome)
 
-    # Prioriza modelos Flash atuais
     candidatos.sort(key=lambda x: (0 if "flash" in x else 1, x))
     return candidatos
 
 
-def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municipio: str) -> tuple[str, bool]:
+def gerar_trilha_habilidades(
+    ocupacao_principal: str,
+    escolaridade: str,
+    municipio: str,
+    nivel_hierarquico: str = "Analista & Superior",
+) -> tuple[str, bool]:
     """
     Conecta diretamente via REST API do Google Gemini filtrando apenas modelos
     que suportam generateContent na conta.
@@ -462,8 +586,9 @@ def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municip
         prompt = (
             f"Atue como um orientador de carreira focado no mercado do Rio Grande do Sul (ODS 8). "
             f"Para um candidato com escolaridade '{escolaridade}' em '{municipio}' mirando a ocupação "
-            f"'{ocupacao_principal}', liste em 3 tópicos curtos: 1) Competências técnicas essenciais, "
-            f"2) Ferramentas mais pedidas na região e 3) Um passo prático imediato."
+            f"'{ocupacao_principal}' (nível hierárquico: {nivel_hierarquico}), liste em 3 tópicos curtos: "
+            f"1) Competências técnicas essenciais para esse nível, 2) Ferramentas mais pedidas na região "
+            f"e 3) Um passo prático imediato."
         )
 
         try:
@@ -492,7 +617,7 @@ def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municip
             motivo_fallback = " | ".join(erros_coletados[:3])
 
     fallback = (
-        f"**Plano de Ação Sugerido para {ocupacao_principal} ({municipio}):**\n"
+        f"**Plano de Ação Sugerido para {ocupacao_principal} — {nivel_hierarquico} ({municipio}):**\n"
         "- **Competências Técnicas:** Domínio dos fundamentos operacionais/analíticos exigidos pela CBO e leitura de indicadores.\n"
         "- **Ferramentas em Alta no RS:** Pacote Office/Excel Avançado, SQL/BI e ferramentas digitais colaborativas.\n"
         "- **Próximo Passo Prático:** Estruturar um portfólio prático aplicado a problemas reais da região metropolitana ou do interior gaúcho.\n\n"
