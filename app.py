@@ -71,7 +71,7 @@ with tab1:
                 "Nível Hierárquico Alvo (CBO 2002)",
                 NIVEIS_HIERARQUICOS,
                 index=0,
-                help="Filtra a inferência pela estrutura hierárquica oficial da CBO (Operacional, Técnico, Analista ou Gestão).",
+                help="Filtra a inferência pela estrutura hierárquica oficial da CBO (Operacional, Técnico, Analista ou Gerência/Supervisão).",
             )
             modo_neutro = st.checkbox(
                 "Ativar Modo Neutro (mitigar viés histórico de gênero na predição)",
@@ -304,7 +304,7 @@ with tab2:
         fig_hist_sal.update_layout(height=300)
         st.plotly_chart(fig_hist_sal, use_container_width=True)
 
-    # Novo Bloco: Evolução Salarial por Escolaridade + Distribuição Hierárquica
+    # Bloco: Evolução Salarial por Escolaridade + Distribuição Hierárquica Ponderada
     st.divider()
     e1, e2 = st.columns([3, 2])
     with e1:
@@ -333,7 +333,7 @@ with tab2:
             y="nivel_hierarquico",
             orientation="h",
             text=df_hier["salario_medio"].apply(lambda x: f"R$ {x:,.0f}"),
-            title=f"Admissões & Salário por Nível Hierárquico — {area_radar}",
+            title=f"Admissões & Salário Ponderado por Nível — {area_radar}",
             labels={
                 "total_admissoes": "Admissões Observadas (RS)",
                 "nivel_hierarquico": "Nível CBO 2002",
@@ -341,6 +341,11 @@ with tab2:
         )
         fig_hier.update_layout(yaxis=dict(autorange="reversed"), height=340)
         st.plotly_chart(fig_hier, use_container_width=True)
+        st.caption(
+            "Nota metodológica: O Novo CAGED registra apenas novas admissões CLT. Na categoria "
+            "'Gerência & Supervisão Comercial' predominam vagas de entrada no varejo/serviços, "
+            "enquanto cargos executivos seniores costumam ocorrer via promoção interna."
+        )
 
 # ==========================================
 # ABA 3: DOCUMENTAÇÃO E ODS 8
