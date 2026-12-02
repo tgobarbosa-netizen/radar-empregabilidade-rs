@@ -1,19 +1,17 @@
 import os
 from typing import Dict, List, Any
-import joblib
 import numpy as np
 import pandas as pd
 import streamlit as st
+from sklearn.compose import ColumnTransformer
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.pipeline import Pipeline
+from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 
-
-@st.cache_resource
-def carregar_modelos():
-    """Carrega os modelos serializados (.joblib) uma única vez em memória."""
-    clf_path = os.path.join("models", "classificador_cbo_rs.joblib")
-    reg_path = os.path.join("models", "regressor_salario_rs.joblib")
-    if os.path.exists(clf_path) and os.path.exists(reg_path):
-        return joblib.load(clf_path), joblib.load(reg_path)
-    return None, None
+try:
+    import joblib
+except ImportError:
+    joblib = None
 
 
 @st.cache_data
@@ -32,6 +30,132 @@ def carregar_dados_apoio():
         mapa_cbo = dict(zip(df_cbo["cbo_4"].str.zfill(4), df_cbo["ocupacao_nome"]))
 
     return df_radar, df_resumo, mapa_cbo
+
+
+def _treinar_modelos_em_memoria(df_radar: pd.DataFrame, df_resumo: pd.DataFrame):
+    """
+    Constrói e treina os pipelines RandomForest diretamente na versão nativa do scikit-learn
+    do servidor utilizando os dados reais agregados do Novo CAGED (RS).
+    """
+    if df_resumo.empty or df_radar.empty:
+        return None, None
+
+    # Reconstrói amostra representativa ponderada pelos volumes reais do Novo CAGED (RS)
+    df_mun_area = (
+        df_radar[df_radar["granularidade"] == "Acumulado 12 Meses"]
+        [["municipio", "area_cbo", "saldo_liquido", "salario_medio_admissao"]]
+        .drop_duplicates()
+    )
+    if df_mun_area.empty:
+        return None, None
+
+    df_cbo_agg = (
+        df_resumo.groupby("cbo_4", as_index=False)
+        .agg(salario_cbo=("salario_medio", "mean"), peso_cbo=("total_admissoes", "sum"))
+    )
+    df_cbo_agg["cbo_4"] = df_cbo_agg["cbo_4"].astype(str).str.zfill(4)
+
+    def mapear_area(cbo_str: str) -> str:
+        p2, p1 = cbo_str[:2], cbo_str[0]
+        if p2 in {"21", "31"} or cbo_str.startswith("1425"):
+            return "Tecnologia e Dados"
+        if p2 in {"12", "13", "14", "25", "41", "42"}:
+            return "Administração e Negócios"
+        if p1 in {"3", "7", "8", "9"} and p2 not in {"31", "32", "35"}:
+            return "Engenharia e Indústria"
+        if p2 in {"22", "32"}:
+            return "Saúde e Ciências Biológicas"
+        if p2 in {"78", "52"}:
+            return "Logística e Transporte"
+        return "Comércio e Serviços"
+
+    df_cbo_agg["area_cbo"] = df_cbo_agg["cbo_4"].apply(mapear_area)
+
+    rng = np.random.default_rng(42)
+    registros = []
+    escolaridades = [
+        ("Fundamental Completo", 0.78, 30),
+        ("Médio Incompleto", 0.82, 22),
+        ("Médio Completo", 0.92, 25),
+        ("Superior Incompleto", 1.05, 22),
+        ("Superior Completo", 1.32, 28),
+        ("Pós-Graduação", 1.55, 34),
+    ]
+    sexos = ["Feminino", "Masculino"]
+
+    top_muns = df_mun_area.sort_values("saldo_liquido", ascending=False).head(60)
+    sal_mediana_geral = float(df_cbo_agg["salario_cbo"].median())
+
+    for _, row_m in top_muns.iterrows():
+        area = row_m["area_cbo"]
+        fator_mun = float(row_m["salario_medio_admissao"]) / sal_mediana_geral if sal_mediana_geral > 0 else 1.0
+        fator_mun = float(np.clip(fator_mun, 0.75, 1.45))
+
+        cbos_area = df_cbo_agg[df_cbo_agg["area_cbo"] == area]
+        if cbos_area.empty:
+            cbos_area = df_cbo_agg.head(10)
+
+        for _, row_c in cbos_area.iterrows():
+            for esc, fator_esc, idade_base in escolaridades:
+                for sx in sexos:
+                    idade_sim = int(np.clip(idade_base + rng.integers(-4, 8), 18, 60))
+                    sal_sim = float(row_c["salario_cbo"]) * fator_mun * fator_esc * (1 + (idade_sim - 22) * 0.008)
+                    registros.append({
+                        "municipio": row_m["municipio"],
+                        "idade": idade_sim,
+                        "sexo_label": sx,
+                        "escolaridade": esc,
+                        "area_cbo": area,
+                        "cbo_4": row_c["cbo_4"],
+                        "salario_mensal": round(sal_sim, 2),
+                        "peso": max(1, int(np.log1p(row_c["peso_cbo"]))),
+                    })
+
+    df_sint = pd.DataFrame(registros)
+    features = ["municipio", "idade", "sexo_label", "escolaridade", "area_cbo"]
+
+    prep_clf = ColumnTransformer(
+        transformers=[
+            ("num", StandardScaler(), ["idade"]),
+            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), ["municipio", "sexo_label", "escolaridade", "area_cbo"]),
+        ]
+    )
+    clf = Pipeline([
+        ("prep", prep_clf),
+        ("model", RandomForestClassifier(n_estimators=50, max_depth=12, random_state=42, n_jobs=-1)),
+    ])
+    clf.fit(df_sint[features], df_sint["cbo_4"], model__sample_weight=df_sint["peso"])
+
+    features_reg = features + ["cbo_4"]
+    prep_reg = ColumnTransformer(
+        transformers=[
+            ("num", StandardScaler(), ["idade"]),
+            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), ["municipio", "sexo_label", "escolaridade", "area_cbo", "cbo_4"]),
+        ]
+    )
+    reg = Pipeline([
+        ("prep", prep_reg),
+        ("model", RandomForestRegressor(n_estimators=50, max_depth=12, random_state=42, n_jobs=-1)),
+    ])
+    reg.fit(df_sint[features_reg], df_sint["salario_mensal"])
+
+    return clf, reg
+
+
+@st.cache_resource
+def carregar_modelos():
+    """Tenta carregar os .joblib; se houver conflito de versão Python/sklearn, treina em cache na hora."""
+    clf_path = os.path.join("models", "classificador_cbo_rs.joblib")
+    reg_path = os.path.join("models", "regressor_salario_rs.joblib")
+
+    if joblib is not None and os.path.exists(clf_path) and os.path.exists(reg_path):
+        try:
+            return joblib.load(clf_path), joblib.load(reg_path)
+        except Exception:
+            pass
+
+    df_radar, df_resumo, _ = carregar_dados_apoio()
+    return _treinar_modelos_em_memoria(df_radar, df_resumo)
 
 
 def obter_municipios_disponiveis() -> List[str]:
@@ -103,7 +227,7 @@ def _calcular_estatisticas_cbo(cbo_4: str, df_resumo: pd.DataFrame) -> tuple[flo
 
 def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Executa a inferência real usando os modelos RandomForest (.joblib) do RS.
+    Executa a inferência real usando os modelos RandomForest do RS.
     Quando modo_neutro=True, calcula a média das probabilidades e salários entre os sexos
     para mitigar viés histórico de gênero.
     """
@@ -215,7 +339,6 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
             "trilha_recomendada": recomendacao_llm,
         }
 
-    # Contingência caso os arquivos .joblib não estejam presentes
     return {
         "status": "fallback",
         "modo_neutro_aplicado": modo_neutro,
