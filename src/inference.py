@@ -1,74 +1,236 @@
 import os
 from typing import Dict, List, Any
+import joblib
+import numpy as np
+import pandas as pd
+import streamlit as st
+
+
+@st.cache_resource
+def carregar_modelos():
+    """Carrega os modelos serializados (.joblib) uma única vez em memória."""
+    clf_path = os.path.join("models", "classificador_cbo_rs.joblib")
+    reg_path = os.path.join("models", "regressor_salario_rs.joblib")
+    if os.path.exists(clf_path) and os.path.exists(reg_path):
+        return joblib.load(clf_path), joblib.load(reg_path)
+    return None, None
+
+
+@st.cache_data
+def carregar_dados_apoio():
+    """Carrega as bases agregadas do RS (.parquet) e o dicionário CBO (.csv)."""
+    radar_path = os.path.join("data", "radar_agregado_rs.parquet")
+    resumo_path = os.path.join("data", "resumo_cbo_rs.parquet")
+    cbo_path = os.path.join("data", "cbo_dicionario.csv")
+
+    df_radar = pd.read_parquet(radar_path) if os.path.exists(radar_path) else pd.DataFrame()
+    df_resumo = pd.read_parquet(resumo_path) if os.path.exists(resumo_path) else pd.DataFrame()
+
+    mapa_cbo = {}
+    if os.path.exists(cbo_path):
+        df_cbo = pd.read_csv(cbo_path, dtype={"cbo_4": str})
+        mapa_cbo = dict(zip(df_cbo["cbo_4"].str.zfill(4), df_cbo["ocupacao_nome"]))
+
+    return df_radar, df_resumo, mapa_cbo
+
+
+def obter_municipios_disponiveis() -> List[str]:
+    """Retorna os principais municípios do RS ordenados por volume de vagas."""
+    principais = [
+        "Porto Alegre",
+        "Caxias do Sul",
+        "Canoas",
+        "Pelotas",
+        "Santa Maria",
+        "Novo Hamburgo",
+        "Passo Fundo",
+        "Gravataí",
+        "São Leopoldo",
+        "Rio Grande",
+        "Bento Gonçalves",
+        "Erechim",
+        "Lajeado",
+        "Santa Cruz do Sul",
+    ]
+    df_radar, _, _ = carregar_dados_apoio()
+    if not df_radar.empty and "municipio" in df_radar.columns:
+        todos_rs = sorted(df_radar["municipio"].dropna().unique().tolist())
+        restantes = [m for m in todos_rs if m not in principais]
+        existentes_principais = [m for m in principais if m in todos_rs]
+        return existentes_principais + restantes
+    return principais
+
+
+def obter_periodos_disponiveis() -> Dict[str, List[str]]:
+    """Lê dinamicamente os trimestres e meses reais presentes no arquivo .parquet."""
+    df_radar, _, _ = carregar_dados_apoio()
+    if not df_radar.empty and {"granularidade", "periodo"}.issubset(df_radar.columns):
+        trimestres = sorted(
+            df_radar[df_radar["granularidade"] == "Por Trimestre"]["periodo"].unique().tolist()
+        )
+        meses = sorted(
+            df_radar[df_radar["granularidade"] == "Mensal"]["periodo"].unique().tolist()
+        )
+        return {
+            "trimestres": trimestres if trimestres else ["2025-T4", "2026-T1", "2026-T2", "2026-T3"],
+            "meses": meses if meses else ["2026-08", "2026-09", "2026-10"],
+        }
+    return {
+        "trimestres": ["2025-T4", "2026-T1", "2026-T2", "2026-T3"],
+        "meses": ["2026-08", "2026-09", "2026-10"],
+    }
+
+
+def _calcular_estatisticas_cbo(cbo_4: str, df_resumo: pd.DataFrame) -> tuple[float, int]:
+    """Calcula a variação salarial entre os últimos trimestres e o saldo total de admissões da CBO."""
+    if df_resumo.empty:
+        return 3.5, 450
+
+    sub = df_resumo[df_resumo["cbo_4"].astype(str).str.zfill(4) == cbo_4].sort_values("trimestre")
+    if sub.empty:
+        return 2.8, 320
+
+    total_adm = int(sub["total_admissoes"].sum())
+    if len(sub) >= 2:
+        sal_atual = float(sub.iloc[-1]["salario_medio"])
+        sal_ant = float(sub.iloc[-2]["salario_medio"])
+        variacao = round(((sal_atual - sal_ant) / sal_ant) * 100, 1) if sal_ant > 0 else 0.0
+    else:
+        variacao = 1.5
+
+    return variacao, total_adm
 
 
 def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Recebe os parâmetros do estudante e retorna as Top 5 ocupações (CBO),
-    faixa salarial estimada, tendência da média móvel (3m) e recomendação de habilidades.
+    Executa a inferência real usando os modelos RandomForest (.joblib) do RS.
+    Quando modo_neutro=True, calcula a média das probabilidades e salários entre os sexos
+    para mitigar viés histórico de gênero.
     """
-    idade = dados_usuario.get("idade", 22)
+    idade = int(dados_usuario.get("idade", 23))
     escolaridade = dados_usuario.get("escolaridade", "Superior Incompleto")
     municipio = dados_usuario.get("municipio", "Porto Alegre")
-    modo_neutro = dados_usuario.get("modo_neutro", False)
+    area_interesse = dados_usuario.get("area_interesse", "Tecnologia e Dados")
+    sexo = dados_usuario.get("sexo", "Feminino")
+    modo_neutro = bool(dados_usuario.get("modo_neutro", False))
 
-    fator_escolaridade = 1.35 if "Completo" in escolaridade or "Pós" in escolaridade else 1.0
-    salario_base = round(2400 * fator_escolaridade + (idade - 18) * 45, 2)
+    clf, reg = carregar_modelos()
+    _, df_resumo, mapa_cbo = carregar_dados_apoio()
 
-    ocupacoes_mock = [
-        {
-            "cbo_codigo": "2124",
-            "ocupacao": "Analista de Desenvolvimento de Sistemas / Dados",
-            "probabilidade": 0.42,
-            "salario_estimado": round(salario_base * 1.25, 2),
-            "tendencia_salario_pct": 6.4,
-            "saldo_vagas_12m": 1420,
-        },
-        {
-            "cbo_codigo": "3171",
-            "ocupacao": "Técnico de Desenvolvimento de Sistemas e Aplicações",
-            "probabilidade": 0.26,
-            "salario_estimado": round(salario_base * 0.95, 2),
-            "tendencia_salario_pct": 4.1,
-            "saldo_vagas_12m": 890,
-        },
-        {
-            "cbo_codigo": "2521",
-            "ocupacao": "Analista de Planejamento e Gestão",
-            "probabilidade": 0.15,
-            "salario_estimado": round(salario_base * 1.10, 2),
-            "tendencia_salario_pct": 2.8,
-            "saldo_vagas_12m": 640,
-        },
-        {
-            "cbo_codigo": "4110",
-            "ocupacao": "Assistente Administrativo / Operações",
-            "probabilidade": 0.11,
-            "salario_estimado": round(salario_base * 0.78, 2),
-            "tendencia_salario_pct": -1.2,
-            "saldo_vagas_12m": 2150,
-        },
-        {
-            "cbo_codigo": "3172",
-            "ocupacao": "Técnico em Operação e Monitoramento de Computadores",
-            "probabilidade": 0.06,
-            "salario_estimado": round(salario_base * 0.85, 2),
-            "tendencia_salario_pct": 1.9,
-            "saldo_vagas_12m": 410,
-        },
-    ]
+    if clf is not None and reg is not None:
+        if modo_neutro:
+            df_in = pd.DataFrame([
+                {
+                    "municipio": municipio,
+                    "idade": idade,
+                    "sexo_label": "Feminino",
+                    "escolaridade": escolaridade,
+                    "area_cbo": area_interesse,
+                },
+                {
+                    "municipio": municipio,
+                    "idade": idade,
+                    "sexo_label": "Masculino",
+                    "escolaridade": escolaridade,
+                    "area_cbo": area_interesse,
+                },
+            ])
+            probs = clf.predict_proba(df_in).mean(axis=0)
+        else:
+            df_in = pd.DataFrame([
+                {
+                    "municipio": municipio,
+                    "idade": idade,
+                    "sexo_label": sexo,
+                    "escolaridade": escolaridade,
+                    "area_cbo": area_interesse,
+                }
+            ])
+            probs = clf.predict_proba(df_in)[0]
 
-    recomendacao_llm = gerar_trilha_habilidades(
-        ocupacao_principal=ocupacoes_mock[0]["ocupacao"],
-        escolaridade=escolaridade,
-        municipio=municipio,
-    )
+        classes = clf.classes_
+        top5_idx = np.argsort(probs)[::-1][:5]
 
+        ocupacoes_reais = []
+        for idx in top5_idx:
+            cbo_cod = str(classes[idx]).zfill(4)
+            prob_val = float(probs[idx])
+            nome_cbo = mapa_cbo.get(cbo_cod, f"Ocupação CBO {cbo_cod}")
+
+            if modo_neutro:
+                df_reg_in = pd.DataFrame([
+                    {
+                        "municipio": municipio,
+                        "idade": idade,
+                        "sexo_label": "Feminino",
+                        "escolaridade": escolaridade,
+                        "area_cbo": area_interesse,
+                        "cbo_4": cbo_cod,
+                    },
+                    {
+                        "municipio": municipio,
+                        "idade": idade,
+                        "sexo_label": "Masculino",
+                        "escolaridade": escolaridade,
+                        "area_cbo": area_interesse,
+                        "cbo_4": cbo_cod,
+                    },
+                ])
+                sal_est = float(reg.predict(df_reg_in).mean())
+            else:
+                df_reg_in = pd.DataFrame([
+                    {
+                        "municipio": municipio,
+                        "idade": idade,
+                        "sexo_label": sexo,
+                        "escolaridade": escolaridade,
+                        "area_cbo": area_interesse,
+                        "cbo_4": cbo_cod,
+                    }
+                ])
+                sal_est = float(reg.predict(df_reg_in)[0])
+
+            tendencia_pct, total_vagas = _calcular_estatisticas_cbo(cbo_cod, df_resumo)
+
+            ocupacoes_reais.append({
+                "cbo_codigo": cbo_cod,
+                "ocupacao": f"{nome_cbo} (CBO {cbo_cod})",
+                "ocupacao_limpa": nome_cbo,
+                "probabilidade": round(prob_val, 4),
+                "salario_estimado": round(sal_est, 2),
+                "tendencia_salario_pct": tendencia_pct,
+                "saldo_vagas_12m": total_vagas,
+            })
+
+        recomendacao_llm = gerar_trilha_habilidades(
+            ocupacao_principal=ocupacoes_reais[0]["ocupacao_limpa"],
+            escolaridade=escolaridade,
+            municipio=municipio,
+        )
+
+        return {
+            "status": "modelos_reais_rs",
+            "modo_neutro_aplicado": modo_neutro,
+            "top_ocupacoes": ocupacoes_reais,
+            "trilha_recomendada": recomendacao_llm,
+        }
+
+    # Contingência caso os arquivos .joblib não estejam presentes
     return {
-        "status": "mock_mvp",
+        "status": "fallback",
         "modo_neutro_aplicado": modo_neutro,
-        "top_ocupacoes": ocupacoes_mock,
-        "trilha_recomendada": recomendacao_llm,
+        "top_ocupacoes": [
+            {
+                "cbo_codigo": "2124",
+                "ocupacao": "Analistas de tecnologia da informação (CBO 2124)",
+                "ocupacao_limpa": "Analistas de tecnologia da informação",
+                "probabilidade": 0.45,
+                "salario_estimado": 3200.00,
+                "tendencia_salario_pct": 5.4,
+                "saldo_vagas_12m": 1200,
+            }
+        ],
+        "trilha_recomendada": gerar_trilha_habilidades("Analista de Dados", escolaridade, municipio),
     }
 
 
@@ -78,59 +240,73 @@ def buscar_demanda_reversa(
     periodo: str = "Últimos 12 Meses",
 ) -> List[Dict[str, Any]]:
     """
-    Engenharia reversa com recorte temporal: identifica os municípios do RS com maior
-    Índice de Aquecimento no período selecionado (Acumulado 12m, Trimestral ou Mensal).
+    Consulta a base real radar_agregado_rs.parquet filtrando área, granularidade e período.
     """
-    # Fatores simulados para demonstrar a variação temporal entre trimestres/meses no MVP
-    fatores_periodo = {
-        "Últimos 12 Meses": (1.00, 0.0),
-        "2025-T4": (0.28, -1.2),
-        "2026-T1": (0.22, -2.5),
-        "2026-T2": (0.24, 0.8),
-        "2026-T3": (0.26, 2.4),
-        "Ago/2026": (0.08, 1.5),
-        "Set/2026": (0.09, 2.1),
-        "Out/2026": (0.10, 3.0),
-    }
-    mult_vagas, ajuste_indice = fatores_periodo.get(periodo, (1.0, 0.0))
+    df_radar, _, _ = carregar_dados_apoio()
 
-    base_municipios = [
-        {"municipio": "Porto Alegre", "lat": -30.0346, "lon": -51.2177, "saldo_liquido": 3450, "variacao_salarial_pct": 6.8, "indice_aquecimento": 94.2},
-        {"municipio": "Caxias do Sul", "lat": -29.1678, "lon": -51.1794, "saldo_liquido": 1890, "variacao_salarial_pct": 7.4, "indice_aquecimento": 91.5},
-        {"municipio": "Canoas", "lat": -29.9178, "lon": -51.1836, "saldo_liquido": 1120, "variacao_salarial_pct": 5.9, "indice_aquecimento": 86.0},
-        {"municipio": "Novo Hamburgo", "lat": -29.6875, "lon": -51.1328, "saldo_liquido": 870, "variacao_salarial_pct": 6.1, "indice_aquecimento": 83.4},
-        {"municipio": "Passo Fundo", "lat": -28.2628, "lon": -52.4067, "saldo_liquido": 740, "variacao_salarial_pct": 7.9, "indice_aquecimento": 82.1},
-        {"municipio": "Pelotas", "lat": -31.7654, "lon": -52.3376, "saldo_liquido": 620, "variacao_salarial_pct": 5.2, "indice_aquecimento": 78.5},
-        {"municipio": "Santa Maria", "lat": -29.6842, "lon": -53.8069, "saldo_liquido": 580, "variacao_salarial_pct": 5.5, "indice_aquecimento": 76.8},
+    if not df_radar.empty:
+        filtro = df_radar[
+            (df_radar["area_cbo"] == area_cbo)
+            & (df_radar["granularidade"] == granularidade)
+            & (df_radar["periodo"] == periodo)
+        ].sort_values(by="indice_aquecimento", ascending=False)
+
+        if not filtro.empty:
+            return filtro.to_dict(orient="records")
+
+    return [
+        {
+            "municipio": "Porto Alegre",
+            "lat": -30.0346,
+            "lon": -51.2177,
+            "saldo_liquido": 1500,
+            "salario_medio_admissao": 3100.0,
+            "variacao_salarial_pct": 4.2,
+            "indice_aquecimento": 90.0,
+        }
     ]
-
-    resultado = []
-    for item in base_municipios:
-        novo_item = item.copy()
-        novo_item["saldo_liquido"] = max(10, int(round(item["saldo_liquido"] * mult_vagas)))
-        novo_item["indice_aquecimento"] = round(min(99.9, max(40.0, item["indice_aquecimento"] + ajuste_indice)), 1)
-        resultado.append(novo_item)
-
-    return resultado
 
 
 def buscar_serie_historica_rs(area_cbo: str) -> List[Dict[str, Any]]:
     """
-    Retorna a evolução trimestral consolidada do RS para o gráfico de série temporal.
+    Agrega a evolução trimestral real do saldo de vagas e salário médio no RS para a área selecionada.
     """
+    df_radar, _, _ = carregar_dados_apoio()
+
+    if not df_radar.empty:
+        sub = df_radar[
+            (df_radar["area_cbo"] == area_cbo)
+            & (df_radar["granularidade"] == "Por Trimestre")
+        ]
+        if not sub.empty:
+            hist = (
+                sub.groupby("periodo", as_index=False)
+                .agg(
+                    saldo_vagas=("saldo_liquido", "sum"),
+                    salario_medio_admissao=("salario_medio_admissao", "mean"),
+                )
+                .sort_values("periodo")
+            )
+            hist["salario_medio_admissao"] = hist["salario_medio_admissao"].round(2)
+            return hist.to_dict(orient="records")
+
     return [
-        {"periodo": "2025-T4", "saldo_vagas": 2480, "salario_medio_admissao": 3120.0},
-        {"periodo": "2026-T1", "saldo_vagas": 1990, "salario_medio_admissao": 3190.0},
-        {"periodo": "2026-T2", "saldo_vagas": 2250, "salario_medio_admissao": 3280.0},
-        {"periodo": "2026-T3", "saldo_vagas": 2550, "salario_medio_admissao": 3410.0},
+        {"periodo": "2025-T4", "saldo_vagas": 2100, "salario_medio_admissao": 2950.0},
+        {"periodo": "2026-T1", "saldo_vagas": 1850, "salario_medio_admissao": 3020.0},
     ]
 
 
 def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municipio: str) -> str:
     """
-    Conecta com a API do Gemini (se configurada) ou aciona o fallback local.
+    Conecta com a API do Gemini (se configurada em Secrets/.env) ou aciona o fallback local.
     """
     api_key = os.getenv("GEMINI_API_KEY")
+    if not api_key:
+        try:
+            api_key = st.secrets.get("GEMINI_API_KEY")
+        except Exception:
+            api_key = None
+
     if api_key:
         try:
             from google import genai
@@ -151,7 +327,7 @@ def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municip
 
     return (
         f"**Plano de Ação Sugerido para {ocupacao_principal} ({municipio}):**\n"
-        "- **Competências Técnicas:** Domínio de SQL, análise exploratória em Python (Pandas) e lógica de indicadores de negócio.\n"
-        "- **Ferramentas em Alta no RS:** Power BI, Excel Avançado, Git e bancos relacionais.\n"
-        "- **Próximo Passo Prático:** Construir um portfólio no GitHub resolvendo um problema real com dados públicos locais."
+        "- **Competências Técnicas:** Domínio dos fundamentos operacionais/analíticos exigidos pela CBO e leitura de indicadores.\n"
+        "- **Ferramentas em Alta no RS:** Pacote Office/Excel Avançado, SQL/BI e ferramentas digitais colaborativas.\n"
+        "- **Próximo Passo Prático:** Estruturar um portfólio prático aplicado a problemas reais da região metropolitana ou do interior gaúcho."
     )
