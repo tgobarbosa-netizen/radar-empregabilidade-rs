@@ -3,6 +3,7 @@ import pandas as pd
 import plotly.express as px
 from src.inference import (
     NIVEIS_HIERARQUICOS,
+    SUBCATEGORIAS_POR_AREA,
     prever_perfil,
     buscar_demanda_reversa,
     buscar_serie_historica_rs,
@@ -40,7 +41,7 @@ with tab1:
     lista_municipios = obter_municipios_disponiveis()
 
     with col_form:
-        with st.form("form_perfil"):
+        with st.container(border=True):
             municipio = st.selectbox("Município (RS)", lista_municipios)
             idade = st.slider("Idade", min_value=16, max_value=65, value=23)
             sexo = st.selectbox("Sexo", ["Feminino", "Masculino"])
@@ -58,26 +59,24 @@ with tab1:
             )
             area_interesse = st.selectbox(
                 "Grande Área de Interesse (CBO)",
-                [
-                    "Tecnologia e Dados",
-                    "Administração e Negócios",
-                    "Engenharia e Indústria",
-                    "Saúde e Ciências Biológicas",
-                    "Logística e Transporte",
-                    "Comércio e Serviços",
-                ],
+                list(SUBCATEGORIAS_POR_AREA.keys()),
+            )
+            subcategoria = st.selectbox(
+                "Subcategoria (Nível 2 — Especialidade CBO)",
+                SUBCATEGORIAS_POR_AREA[area_interesse],
+                help="Desce 1 nível dentro da Grande Área selecionada para refinar as famílias ocupacionais.",
             )
             nivel_hierarquico = st.selectbox(
                 "Nível Hierárquico Alvo (CBO 2002)",
                 NIVEIS_HIERARQUICOS,
                 index=0,
-                help="Filtra a inferência pela estrutura hierárquica oficial da CBO (Operacional, Técnico, Analista ou Gerência/Supervisão).",
+                help="Filtra a inferência pela estrutura hierárquica granulada da CBO respeitando a subcategoria.",
             )
             modo_neutro = st.checkbox(
                 "Ativar Modo Neutro (mitigar viés histórico de gênero na predição)",
                 value=False,
             )
-            submitted = st.form_submit_button("Analisar Oportunidades", use_container_width=True)
+            submitted = st.button("Analisar Oportunidades", type="primary", use_container_width=True)
 
     with col_res:
         if submitted:
@@ -87,16 +86,20 @@ with tab1:
                 "sexo": sexo,
                 "escolaridade": escolaridade,
                 "area_interesse": area_interesse,
+                "subcategoria": subcategoria,
                 "nivel_hierarquico": nivel_hierarquico,
                 "modo_neutro": modo_neutro,
             }
             resultado = prever_perfil(payload)
             df_top = pd.DataFrame(resultado["top_ocupacoes"])
 
+            if resultado.get("aviso_filtro"):
+                st.warning(resultado["aviso_filtro"])
+
             tag_modo = " | 🛡️ Modo Neutro Ativo" if modo_neutro else ""
             st.success(f"Inferência concluída com base nos dados reais de **{municipio}** ({escolaridade}){tag_modo}.")
 
-            # Destaque da Ocupação Principal (Nome completo + Código CBO + Nível Hierárquico)
+            # Destaque da Ocupação Principal (Nome completo + Código CBO + Subcategoria + Nível Hierárquico)
             top1 = df_top.iloc[0]
             tendencia = top1["tendencia_salario_pct"]
             sinal = "+" if tendencia > 0 else ""
@@ -105,7 +108,7 @@ with tab1:
                 f"""
                 <div style="background-color: #1E2530; padding: 14px 18px; border-radius: 8px; border-left: 4px solid #00C896; margin-bottom: 14px;">
                     <span style="font-size: 13px; color: #9BA3AF; text-transform: uppercase; letter-spacing: 0.5px;">
-                        Ocupação Mais Provável — CBO {top1['cbo_codigo']} • {top1['nivel_hierarquico']}
+                        Ocupação Mais Provável — CBO {top1['cbo_codigo']} • {top1['subcategoria']} • {top1['nivel_hierarquico']}
                     </span><br>
                     <span style="font-size: 20px; font-weight: 700; color: #FFFFFF;">{top1['ocupacao_limpa']}</span>
                 </div>
@@ -156,7 +159,7 @@ with tab1:
             maior_volume = df_top.sort_values(by="saldo_vagas_12m", ascending=False).iloc[0]
             with st.expander("💡 O que esses números significam na prática para você?", expanded=True):
                 st.markdown(
-                    f"- **Alvo Principal:** Seu perfil tem maior afinidade estatística com **{top1['ocupacao_limpa']}** (CBO {top1['cbo_codigo']} — nível **{top1['nivel_hierarquico']}**).\n"
+                    f"- **Alvo Principal:** Seu perfil tem maior afinidade estatística com **{top1['ocupacao_limpa']}** (CBO {top1['cbo_codigo']} — **{top1['subcategoria']}** | nível **{top1['nivel_hierarquico']}**).\n"
                     f"- **Porta de Entrada Rápida:** Entre as ocupações correlatas ao seu perfil, a que apresenta maior giro de contratações no RS é **{maior_volume['ocupacao_limpa']}** ({maior_volume['saldo_vagas_12m']:,} admissões registradas).\n"
                     f"- **Termômetro de Remuneração:** A estimativa de **R$ {top1['salario_estimado']:,.2f}** reflete o padrão real de contratação declarado pelas empresas no Novo CAGED para o seu grau de instrução e município."
                 )
@@ -186,14 +189,7 @@ with tab2:
     with f1:
         area_radar = st.selectbox(
             "Área Profissional (CBO):",
-            [
-                "Tecnologia e Dados",
-                "Administração e Negócios",
-                "Engenharia e Indústria",
-                "Saúde e Ciências Biológicas",
-                "Logística e Transporte",
-                "Comércio e Serviços",
-            ],
+            list(SUBCATEGORIAS_POR_AREA.keys()),
         )
     with f2:
         granularidade = st.radio(
@@ -304,7 +300,7 @@ with tab2:
         fig_hist_sal.update_layout(height=300)
         st.plotly_chart(fig_hist_sal, use_container_width=True)
 
-    # Bloco: Evolução Salarial por Escolaridade + Distribuição Hierárquica Ponderada
+    # Bloco: Evolução Salarial por Escolaridade + Distribuição Hierárquica Granulada
     st.divider()
     e1, e2 = st.columns([3, 2])
     with e1:
@@ -336,15 +332,15 @@ with tab2:
             title=f"Admissões & Salário Ponderado por Nível — {area_radar}",
             labels={
                 "total_admissoes": "Admissões Observadas (RS)",
-                "nivel_hierarquico": "Nível CBO 2002",
+                "nivel_hierarquico": "Nível CBO 2002 (Granulado)",
             },
         )
         fig_hier.update_layout(yaxis=dict(autorange="reversed"), height=340)
         st.plotly_chart(fig_hier, use_container_width=True)
         st.caption(
-            "Nota metodológica: O Novo CAGED registra apenas novas admissões CLT. Na categoria "
-            "'Gerência & Supervisão Comercial' predominam vagas de entrada no varejo/serviços, "
-            "enquanto cargos executivos seniores costumam ocorrer via promoção interna."
+            "Nota metodológica: A classificação separa 'Especialista Sênior (TI & Engenharia)' (onde admissões "
+            "CLT de alta complexidade superam R$ 10 mil) de 'Gerência Comercial & Operações' (onde predominam "
+            "contratações externas de gerentes de varejo/serviços no Novo CAGED)."
         )
 
 # ==========================================
@@ -356,7 +352,7 @@ with tab3:
     * **Objetivo:** ODS 8 — Trabalho Decente e Crescimento Econômico (Meta 8.6).
     * **Fonte de Dados:** Microdados oficiais do Novo CAGED (Ministério do Trabalho e Emprego) — últimos 12 meses do Rio Grande do Sul, enriquecidos com coordenadas municipais do IBGE e nomenclatura oficial da CBO 2002.
     * **Arquitetura Híbrida de IA:** 
-      * **Machine Learning Supervisionado:** Modelos `RandomForestClassifier` (classificação multiclasse das Top 5 famílias CBO) e `RandomForestRegressor` (estimativa salarial de entrada) validados temporalmente.
+      * **Machine Learning Supervisionado:** Modelos `RandomForestClassifier` (classificação multiclasse das Top 5 famílias CBO com filtro em cascata de Subcategoria e Nível Hierárquico) e `RandomForestRegressor` (estimativa salarial de entrada) validados temporalmente.
       * **IA Generativa:** Integração via REST API com `Google Gemini` (descoberta dinâmica de modelos ativos) para planos de capacitação personalizados.
       * **Ética e Mitigação de Viés:** Funcionalidade de **Modo Neutro**, que realiza inferência contrafactual igualando os pesos de gênero para evitar a reprodução de disparidades históricas do mercado.
     """)
