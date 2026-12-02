@@ -1,10 +1,9 @@
 streamlit
 pandas
 numpy
-pyarrow
-scikit-learn
-lightgbm
-joblib
 plotly
+scikit-learn
+joblib
+pyarrow
 google-genai
 python-dotenv
