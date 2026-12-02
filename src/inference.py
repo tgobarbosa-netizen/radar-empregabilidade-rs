@@ -19,22 +19,136 @@ NIVEIS_HIERARQUICOS = [
     "Todos os níveis (Automático)",
     "Operacional & Execução",
     "Técnico & Supervisão",
-    "Analista & Superior",
-    "Gerência & Supervisão Comercial",
+    "Analista & Nível Superior",
+    "Especialista Sênior (TI & Engenharia)",
+    "Gerência Comercial & Operações",
+    "Diretoria & Gestão Executiva",
 ]
 
+SUBCATEGORIAS_POR_AREA: Dict[str, List[str]] = {
+    "Tecnologia e Dados": [
+        "Todas as subcategorias",
+        "Desenvolvimento de Sistemas & Dados",
+        "Infraestrutura, Redes & Suporte Técnico",
+        "Gestão & Governança de TI",
+    ],
+    "Administração e Negócios": [
+        "Todas as subcategorias",
+        "Contabilidade, Finanças & Economia",
+        "Comercial, Marketing & Recursos Humanos",
+        "Apoio Administrativo & Atendimento",
+    ],
+    "Engenharia e Indústria": [
+        "Todas as subcategorias",
+        "Engenharia Civil, Mecânica & Produção",
+        "Técnicos Industriais & Manutenção",
+        "Operação Fabril, Metalurgia & Obras",
+    ],
+    "Saúde e Ciências Biológicas": [
+        "Todas as subcategorias",
+        "Medicina, Enfermagem Superior & Terapias",
+        "Técnicos & Auxiliares de Enfermagem/Saúde",
+        "Apoio Hospitalar & Cuidados",
+    ],
+    "Logística e Transporte": [
+        "Todas as subcategorias",
+        "Gestão Logística & Despacho",
+        "Transporte Rodoviário & Motoristas",
+        "Armazenagem, Estoque & Movimentação",
+    ],
+    "Comércio e Serviços": [
+        "Todas as subcategorias",
+        "Vendas & Operação de Lojas/Mercados",
+        "Alimentação, Gastronomia & Hotelaria",
+        "Segurança, Limpeza & Serviços Gerais",
+    ],
+}
 
-def classificar_nivel_cbo(cbo_4: str) -> str:
-    """Classifica o código CBO (4 dígitos) no nível hierárquico oficial da CBO 2002."""
+
+def classificar_nivel_cbo(cbo_4: str, salario_ref: float = None) -> str:
+    """
+    Granula o nível hierárquico cruzando a taxonomia oficial da CBO 2002 (4 dígitos)
+    com a natureza da família ocupacional.
+    """
     cbo_str = str(cbo_4).zfill(4)
     p1 = cbo_str[0]
+    p2 = cbo_str[:2]
+    p3 = cbo_str[:3]
+
     if p1 == "1":
-        return "Gerência & Supervisão Comercial"
+        if p2 in {"11", "12"} or cbo_str in {"1311", "1312", "1313", "1421", "1422", "1425"}:
+            return "Diretoria & Gestão Executiva"
+        if salario_ref is not None and salario_ref >= 9500:
+            return "Diretoria & Gestão Executiva"
+        return "Gerência Comercial & Operações"
+
     if p1 == "2":
-        return "Analista & Superior"
+        if p3 in {"212", "213", "214", "201", "202"}:
+            return "Especialista Sênior (TI & Engenharia)"
+        return "Analista & Nível Superior"
+
     if p1 == "3":
         return "Técnico & Supervisão"
+
     return "Operacional & Execução"
+
+
+def mapear_area_e_subcategoria(cbo_4: str) -> tuple[str, str]:
+    """
+    Mapeia cada código CBO (4 dígitos) para (Grande Área, Subcategoria)
+    respeitando a árvore da CBO 2002 e os 6 níveis hierárquicos.
+    """
+    cbo_str = str(cbo_4).zfill(4)
+    p1 = cbo_str[0]
+    p2 = cbo_str[:2]
+    p3 = cbo_str[:3]
+
+    # 1. Tecnologia e Dados
+    if p2 in {"21", "31"} and p3 in {"212", "317"} or cbo_str.startswith("1425"):
+        if cbo_str.startswith("1425"):
+            return "Tecnologia e Dados", "Gestão & Governança de TI"
+        if cbo_str in {"2123", "3172"}:
+            return "Tecnologia e Dados", "Infraestrutura, Redes & Suporte Técnico"
+        return "Tecnologia e Dados", "Desenvolvimento de Sistemas & Dados"
+
+    # 2. Administração e Negócios
+    if p2 in {"12", "13", "14", "25", "41", "42"} and p3 != "414":
+        if p3 in {"252", "413"} and cbo_str in {"2522", "2525", "4131", "4132"}:
+            return "Administração e Negócios", "Contabilidade, Finanças & Economia"
+        if p2 in {"12", "13", "14"} or cbo_str in {"2521", "2523", "2524", "3541"}:
+            return "Administração e Negócios", "Comercial, Marketing & Recursos Humanos"
+        return "Administração e Negócios", "Apoio Administrativo & Atendimento"
+
+    # 3. Engenharia e Indústria
+    if (p1 in {"3", "7", "8", "9"} and p2 not in {"31", "32", "35", "78"}) or p3 in {"213", "214"}:
+        if p3 in {"213", "214"}:
+            return "Engenharia e Indústria", "Engenharia Civil, Mecânica & Produção"
+        if p1 == "3":
+            return "Engenharia e Indústria", "Técnicos Industriais & Manutenção"
+        return "Engenharia e Indústria", "Operação Fabril, Metalurgia & Obras"
+
+    # 4. Saúde e Ciências Biológicas
+    if p2 in {"22", "32"} or p3 in {"515", "516"}:
+        if p1 == "2":
+            return "Saúde e Ciências Biológicas", "Medicina, Enfermagem Superior & Terapias"
+        if p1 == "3":
+            return "Saúde e Ciências Biológicas", "Técnicos & Auxiliares de Enfermagem/Saúde"
+        return "Saúde e Ciências Biológicas", "Apoio Hospitalar & Cuidados"
+
+    # 5. Logística e Transporte
+    if p2 == "78" or p3 in {"414", "342", "141"}:
+        if p3 in {"141", "342"}:
+            return "Logística e Transporte", "Gestão Logística & Despacho"
+        if p3 == "782":
+            return "Logística e Transporte", "Transporte Rodoviário & Motoristas"
+        return "Logística e Transporte", "Armazenagem, Estoque & Movimentação"
+
+    # 6. Comércio e Serviços
+    if p3 in {"513", "512"}:
+        return "Comércio e Serviços", "Alimentação, Gastronomia & Hotelaria"
+    if p3 in {"514", "517", "519"}:
+        return "Comércio e Serviços", "Segurança, Limpeza & Serviços Gerais"
+    return "Comércio e Serviços", "Vendas & Operação de Lojas/Mercados"
 
 
 @st.cache_data
@@ -76,22 +190,7 @@ def _treinar_modelos_em_memoria(df_radar: pd.DataFrame, df_resumo: pd.DataFrame)
         .agg(salario_cbo=("salario_medio", "mean"), peso_cbo=("total_admissoes", "sum"))
     )
     df_cbo_agg["cbo_4"] = df_cbo_agg["cbo_4"].astype(str).str.zfill(4)
-
-    def mapear_area(cbo_str: str) -> str:
-        p2, p1 = cbo_str[:2], cbo_str[0]
-        if p2 in {"21", "31"} or cbo_str.startswith("1425"):
-            return "Tecnologia e Dados"
-        if p2 in {"12", "13", "14", "25", "41", "42"}:
-            return "Administração e Negócios"
-        if p1 in {"3", "7", "8", "9"} and p2 not in {"31", "32", "35"}:
-            return "Engenharia e Indústria"
-        if p2 in {"22", "32"}:
-            return "Saúde e Ciências Biológicas"
-        if p2 in {"78", "52"}:
-            return "Logística e Transporte"
-        return "Comércio e Serviços"
-
-    df_cbo_agg["area_cbo"] = df_cbo_agg["cbo_4"].apply(mapear_area)
+    df_cbo_agg["area_cbo"] = df_cbo_agg["cbo_4"].apply(lambda c: mapear_area_e_subcategoria(c)[0])
 
     rng = np.random.default_rng(42)
     registros = []
@@ -249,13 +348,16 @@ def _calcular_estatisticas_cbo(cbo_4: str, df_resumo: pd.DataFrame) -> tuple[flo
 
 def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Executa a inferência real usando os modelos RandomForest do RS, filtrando pelo
-    nível hierárquico alvo (quando especificado) e aplicando Modo Neutro contrafactual.
+    Executa a inferência real usando os modelos RandomForest do RS, filtrando em cascata:
+    1) Grande Área & Subcategoria (1 nível abaixo na CBO 2002)
+    2) Nível Hierárquico Alvo (6 camadas granuladas)
+    3) Modo Neutro contrafactual (mitigação de viés de gênero)
     """
     idade = int(dados_usuario.get("idade", 23))
     escolaridade = dados_usuario.get("escolaridade", "Superior Incompleto")
     municipio = dados_usuario.get("municipio", "Porto Alegre")
     area_interesse = dados_usuario.get("area_interesse", "Tecnologia e Dados")
+    subcategoria_alvo = dados_usuario.get("subcategoria", "Todas as subcategorias")
     nivel_alvo = dados_usuario.get("nivel_hierarquico", "Todos os níveis (Automático)")
     sexo = dados_usuario.get("sexo", "Feminino")
     modo_neutro = bool(dados_usuario.get("modo_neutro", False))
@@ -295,15 +397,35 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
             probs = clf.predict_proba(df_in)[0].copy()
 
         classes = clf.classes_
+        aviso_filtro = None
 
-        # Filtra/repondera probabilidades caso um nível hierárquico específico seja selecionado
+        # Passo 1: Filtro por Subcategoria (1 nível abaixo da Grande Área)
+        mascara_sub = np.ones(len(classes), dtype=bool)
+        if subcategoria_alvo != "Todas as subcategorias":
+            mascara_sub = np.array([
+                mapear_area_e_subcategoria(c)[1] == subcategoria_alvo for c in classes
+            ])
+            if mascara_sub.any():
+                probs = np.where(mascara_sub, probs, 0.0)
+                if probs.sum() > 0:
+                    probs = probs / probs.sum()
+
+        # Passo 2: Filtro por Nível Hierárquico respeitando a Subcategoria
         if nivel_alvo != "Todos os níveis (Automático)":
             mascara_nivel = np.array([classificar_nivel_cbo(c) == nivel_alvo for c in classes])
-            if mascara_nivel.any():
-                probs = np.where(mascara_nivel, probs, 0.0)
-                soma_p = probs.sum()
-                if soma_p > 0:
-                    probs = probs / soma_p
+            mascara_combinada = mascara_sub & mascara_nivel
+
+            if mascara_combinada.any():
+                probs = np.where(mascara_combinada, probs, 0.0)
+                if probs.sum() > 0:
+                    probs = probs / probs.sum()
+            else:
+                niveis_disp = sorted({classificar_nivel_cbo(c) for c in classes[mascara_sub]})
+                aviso_filtro = (
+                    f"Não há ocupações registradas na base RS para **{subcategoria_alvo}** "
+                    f"no nível **{nivel_alvo}**. Exibindo os níveis disponíveis nesta subcategoria: "
+                    f"**{', '.join(niveis_disp)}**."
+                )
 
         top5_idx = np.argsort(probs)[::-1][:5]
 
@@ -314,7 +436,7 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
             if prob_val <= 0 and len(ocupacoes_reais) > 0:
                 continue
             nome_cbo = mapa_cbo.get(cbo_cod, f"Ocupação CBO {cbo_cod}")
-            nivel_cbo = classificar_nivel_cbo(cbo_cod)
+            _, subcat_cbo = mapear_area_e_subcategoria(cbo_cod)
 
             if modo_neutro:
                 df_reg_in = pd.DataFrame([
@@ -349,12 +471,14 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
                 ])
                 sal_est = float(reg.predict(df_reg_in)[0])
 
+            nivel_cbo = classificar_nivel_cbo(cbo_cod, salario_ref=sal_est)
             tendencia_pct, total_vagas = _calcular_estatisticas_cbo(cbo_cod, df_resumo)
 
             ocupacoes_reais.append({
                 "cbo_codigo": cbo_cod,
                 "ocupacao": f"{nome_cbo} (CBO {cbo_cod})",
                 "ocupacao_limpa": nome_cbo,
+                "subcategoria": subcat_cbo,
                 "nivel_hierarquico": nivel_cbo,
                 "probabilidade": round(prob_val, 4),
                 "salario_estimado": round(sal_est, 2),
@@ -367,28 +491,36 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
             escolaridade=escolaridade,
             municipio=municipio,
             nivel_hierarquico=ocupacoes_reais[0]["nivel_hierarquico"],
+            subcategoria=ocupacoes_reais[0]["subcategoria"],
         )
 
         return {
             "status": "modelos_reais_rs",
             "modo_neutro_aplicado": modo_neutro,
+            "aviso_filtro": aviso_filtro,
             "top_ocupacoes": ocupacoes_reais,
             "trilha_recomendada": texto_trilha,
             "gemini_ativo": ia_ativa,
         }
 
     texto_trilha, ia_ativa = gerar_trilha_habilidades(
-        "Analista de Dados", escolaridade, municipio, "Analista & Superior"
+        "Analista de Dados",
+        escolaridade,
+        municipio,
+        "Especialista Sênior (TI & Engenharia)",
+        "Desenvolvimento de Sistemas & Dados",
     )
     return {
         "status": "fallback",
         "modo_neutro_aplicado": modo_neutro,
+        "aviso_filtro": None,
         "top_ocupacoes": [
             {
                 "cbo_codigo": "2124",
                 "ocupacao": "Analistas de tecnologia da informação (CBO 2124)",
                 "ocupacao_limpa": "Analistas de tecnologia da informação",
-                "nivel_hierarquico": "Analista & Superior",
+                "subcategoria": "Desenvolvimento de Sistemas & Dados",
+                "nivel_hierarquico": "Especialista Sênior (TI & Engenharia)",
                 "probabilidade": 0.45,
                 "salario_estimado": 3200.00,
                 "tendencia_salario_pct": 5.4,
@@ -496,41 +628,29 @@ def buscar_evolucao_salario_escolaridade(area_cbo: str) -> List[Dict[str, Any]]:
 def buscar_distribuicao_hierarquica_rs(area_cbo: str) -> List[Dict[str, Any]]:
     """
     Agrega o volume real de admissões e a média salarial ponderada por nível hierárquico
-    da CBO 2002 no RS a partir da base resumo_cbo_rs.parquet.
+    granulado da CBO 2002 no RS a partir da base resumo_cbo_rs.parquet.
     """
     _, df_resumo, _ = carregar_dados_apoio()
     if df_resumo.empty:
         return [
             {"nivel_hierarquico": "Operacional & Execução", "total_admissoes": 4200, "salario_medio": 2150.0},
             {"nivel_hierarquico": "Técnico & Supervisão", "total_admissoes": 1800, "salario_medio": 3100.0},
-            {"nivel_hierarquico": "Analista & Superior", "total_admissoes": 1200, "salario_medio": 4850.0},
-            {"nivel_hierarquico": "Gerência & Supervisão Comercial", "total_admissoes": 350, "salario_medio": 3400.0},
+            {"nivel_hierarquico": "Analista & Nível Superior", "total_admissoes": 950, "salario_medio": 4650.0},
+            {"nivel_hierarquico": "Gerência Comercial & Operações", "total_admissoes": 350, "salario_medio": 7300.0},
+            {"nivel_hierarquico": "Especialista Sênior (TI & Engenharia)", "total_admissoes": 420, "salario_medio": 10400.0},
         ]
 
     df_tmp = df_resumo.copy()
     df_tmp["cbo_4"] = df_tmp["cbo_4"].astype(str).str.zfill(4)
-    df_tmp["nivel_hierarquico"] = df_tmp["cbo_4"].apply(classificar_nivel_cbo)
+    df_tmp["nivel_hierarquico"] = df_tmp.apply(
+        lambda r: classificar_nivel_cbo(r["cbo_4"], r["salario_medio"]), axis=1
+    )
+    df_tmp["area_cbo"] = df_tmp["cbo_4"].apply(lambda c: mapear_area_e_subcategoria(c)[0])
 
-    def mapear_area(cbo_str: str) -> str:
-        p2, p1 = cbo_str[:2], cbo_str[0]
-        if p2 in {"21", "31"} or cbo_str.startswith("1425"):
-            return "Tecnologia e Dados"
-        if p2 in {"12", "13", "14", "25", "41", "42"}:
-            return "Administração e Negócios"
-        if p1 in {"3", "7", "8", "9"} and p2 not in {"31", "32", "35"}:
-            return "Engenharia e Indústria"
-        if p2 in {"22", "32"}:
-            return "Saúde e Ciências Biológicas"
-        if p2 in {"78", "52"}:
-            return "Logística e Transporte"
-        return "Comércio e Serviços"
-
-    df_tmp["area_cbo"] = df_tmp["cbo_4"].apply(mapear_area)
     sub = df_tmp[df_tmp["area_cbo"] == area_cbo].copy()
     if sub.empty:
         sub = df_tmp.copy()
 
-    # Média salarial ponderada pelo número real de admissões em cada CBO/trimestre
     sub["massa_salarial"] = sub["salario_medio"] * sub["total_admissoes"]
     agg = (
         sub.groupby("nivel_hierarquico", as_index=False)
@@ -568,7 +688,8 @@ def gerar_trilha_habilidades(
     ocupacao_principal: str,
     escolaridade: str,
     municipio: str,
-    nivel_hierarquico: str = "Analista & Superior",
+    nivel_hierarquico: str = "Analista & Nível Superior",
+    subcategoria: str = "Todas as subcategorias",
 ) -> tuple[str, bool]:
     """
     Conecta diretamente via REST API do Google Gemini filtrando apenas modelos
@@ -588,9 +709,9 @@ def gerar_trilha_habilidades(
         prompt = (
             f"Atue como um orientador de carreira focado no mercado do Rio Grande do Sul (ODS 8). "
             f"Para um candidato com escolaridade '{escolaridade}' em '{municipio}' mirando a ocupação "
-            f"'{ocupacao_principal}' (nível hierárquico: {nivel_hierarquico}), liste em 3 tópicos curtos: "
-            f"1) Competências técnicas essenciais para esse nível, 2) Ferramentas mais pedidas na região "
-            f"e 3) Um passo prático imediato."
+            f"'{ocupacao_principal}' (subcategoria: {subcategoria}; nível hierárquico: {nivel_hierarquico}), "
+            f"liste em 3 tópicos curtos: 1) Competências técnicas essenciais para esse nível e nicho, "
+            f"2) Ferramentas mais pedidas na região e 3) Um passo prático imediato."
         )
 
         try:
@@ -620,6 +741,7 @@ def gerar_trilha_habilidades(
 
     fallback = (
         f"**Plano de Ação Sugerido para {ocupacao_principal} — {nivel_hierarquico} ({municipio}):**\n"
+        f"- **Subcategoria / Nicho:** {subcategoria}\n"
         "- **Competências Técnicas:** Domínio dos fundamentos operacionais/analíticos exigidos pela CBO e leitura de indicadores.\n"
         "- **Ferramentas em Alta no RS:** Pacote Office/Excel Avançado, SQL/BI e ferramentas digitais colaborativas.\n"
         "- **Próximo Passo Prático:** Estruturar um portfólio prático aplicado a problemas reais da região metropolitana ou do interior gaúcho.\n\n"
