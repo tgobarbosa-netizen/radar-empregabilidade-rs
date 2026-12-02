@@ -20,7 +20,7 @@ NIVEIS_HIERARQUICOS = [
     "Operacional & Execução",
     "Técnico & Supervisão",
     "Analista & Superior",
-    "Gestão & Liderança",
+    "Gerência & Supervisão Comercial",
 ]
 
 
@@ -29,7 +29,7 @@ def classificar_nivel_cbo(cbo_4: str) -> str:
     cbo_str = str(cbo_4).zfill(4)
     p1 = cbo_str[0]
     if p1 == "1":
-        return "Gestão & Liderança"
+        return "Gerência & Supervisão Comercial"
     if p1 == "2":
         return "Analista & Superior"
     if p1 == "3":
@@ -82,7 +82,7 @@ def _treinar_modelos_em_memoria(df_radar: pd.DataFrame, df_resumo: pd.DataFrame)
         if p2 in {"21", "31"} or cbo_str.startswith("1425"):
             return "Tecnologia e Dados"
         if p2 in {"12", "13", "14", "25", "41", "42"}:
-            return "Administração e Negcios" if False else "Administração e Negócios"
+            return "Administração e Negócios"
         if p1 in {"3", "7", "8", "9"} and p2 not in {"31", "32", "35"}:
             return "Engenharia e Indústria"
         if p2 in {"22", "32"}:
@@ -495,8 +495,8 @@ def buscar_evolucao_salario_escolaridade(area_cbo: str) -> List[Dict[str, Any]]:
 
 def buscar_distribuicao_hierarquica_rs(area_cbo: str) -> List[Dict[str, Any]]:
     """
-    Agrega o volume real de admissões por nível hierárquico da CBO 2002 no RS
-    a partir da base resumo_cbo_rs.parquet.
+    Agrega o volume real de admissões e a média salarial ponderada por nível hierárquico
+    da CBO 2002 no RS a partir da base resumo_cbo_rs.parquet.
     """
     _, df_resumo, _ = carregar_dados_apoio()
     if df_resumo.empty:
@@ -504,7 +504,7 @@ def buscar_distribuicao_hierarquica_rs(area_cbo: str) -> List[Dict[str, Any]]:
             {"nivel_hierarquico": "Operacional & Execução", "total_admissoes": 4200, "salario_medio": 2150.0},
             {"nivel_hierarquico": "Técnico & Supervisão", "total_admissoes": 1800, "salario_medio": 3100.0},
             {"nivel_hierarquico": "Analista & Superior", "total_admissoes": 1200, "salario_medio": 4850.0},
-            {"nivel_hierarquico": "Gestão & Liderança", "total_admissoes": 350, "salario_medio": 7200.0},
+            {"nivel_hierarquico": "Gerência & Supervisão Comercial", "total_admissoes": 350, "salario_medio": 3400.0},
         ]
 
     df_tmp = df_resumo.copy()
@@ -526,20 +526,22 @@ def buscar_distribuicao_hierarquica_rs(area_cbo: str) -> List[Dict[str, Any]]:
         return "Comércio e Serviços"
 
     df_tmp["area_cbo"] = df_tmp["cbo_4"].apply(mapear_area)
-    sub = df_tmp[df_tmp["area_cbo"] == area_cbo]
+    sub = df_tmp[df_tmp["area_cbo"] == area_cbo].copy()
     if sub.empty:
-        sub = df_tmp
+        sub = df_tmp.copy()
 
+    # Média salarial ponderada pelo número real de admissões em cada CBO/trimestre
+    sub["massa_salarial"] = sub["salario_medio"] * sub["total_admissoes"]
     agg = (
         sub.groupby("nivel_hierarquico", as_index=False)
         .agg(
             total_admissoes=("total_admissoes", "sum"),
-            salario_medio=("salario_medio", "mean"),
+            massa_salarial=("massa_salarial", "sum"),
         )
         .sort_values("total_admissoes", ascending=False)
     )
-    agg["salario_medio"] = agg["salario_medio"].round(2)
-    return agg.to_dict(orient="records")
+    agg["salario_medio"] = (agg["massa_salarial"] / agg["total_admissoes"]).round(2)
+    return agg[["nivel_hierarquico", "total_admissoes", "salario_medio"]].to_dict(orient="records")
 
 
 @st.cache_data(ttl=3600)
