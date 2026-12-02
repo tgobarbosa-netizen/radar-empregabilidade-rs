@@ -421,10 +421,30 @@ def buscar_serie_historica_rs(area_cbo: str) -> List[Dict[str, Any]]:
     ]
 
 
+@st.cache_data(ttl=3600)
+def _listar_modelos_gemini_disponiveis(api_key: str) -> List[str]:
+    """Consulta a API do Google e retorna a lista de modelos Gemini ativos ordenados por prioridade."""
+    from google import genai
+    client = genai.Client(api_key=api_key)
+    candidatos = []
+    for m in client.models.list():
+        nome = getattr(m, "name", "")
+        if "gemini" in nome.lower() and "embedding" not in nome.lower() and "image" not in nome.lower():
+            nome_limpo = nome.replace("models/", "")
+            candidatos.append(nome_limpo)
+
+    # Prioriza modelos Flash atuais (3.x / 2.x) antes dos Pro/legados
+    candidatos.sort(key=lambda x: (
+        0 if "flash" in x and "lite" not in x else 1,
+        -int("".join(filter(str.isdigit, x[:10])) or "0"),
+    ))
+    return candidatos
+
+
 def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municipio: str) -> tuple[str, bool]:
     """
-    Conecta com a API do Gemini (se configurada em Secrets/.env) ou aciona o fallback local.
-    Retorna (texto_gerado, flag_ia_ativa).
+    Conecta com a API do Gemini descobrindo automaticamente o modelo ativo na chave
+    e aciona o fallback local apenas se todos falharem.
     """
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
@@ -438,21 +458,37 @@ def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municip
     if api_key:
         try:
             from google import genai
-            client = genai.Client(api_key=api_key.strip())
+            chave_limpa = api_key.strip()
+            client = genai.Client(api_key=chave_limpa)
+
             prompt = (
                 f"Atue como um orientador de carreira focado no mercado do Rio Grande do Sul (ODS 8). "
                 f"Para um candidato com escolaridade '{escolaridade}' em '{municipio}' mirando a ocupação "
                 f"'{ocupacao_principal}', liste em 3 tópicos curtos: 1) Competências técnicas essenciais, "
                 f"2) Ferramentas mais pedidas na região e 3) Um passo prático imediato."
             )
-            response = client.models.generate_content(
-                model="gemini-2.5-flash",
-                contents=prompt,
-            )
-            if response and response.text:
-                return response.text, True
+
+            modelos_tentar = _listar_modelos_gemini_disponiveis(chave_limpa)
+            if not modelos_tentar:
+                modelos_tentar = ["gemini-3-flash-preview", "gemini-2.5-flash-lite", "gemini-2.0-flash"]
+
+            ultimo_erro = None
+            for modelo_id in modelos_tentar[:5]:
+                try:
+                    response = client.models.generate_content(
+                        model=modelo_id,
+                        contents=prompt,
+                    )
+                    if response and response.text:
+                        return response.text, True
+                except Exception as err_m:
+                    ultimo_erro = err_m
+                    continue
+
+            if ultimo_erro:
+                motivo_fallback = f"Erro na API: {type(ultimo_erro).__name__} - {str(ultimo_erro)[:140]}"
         except Exception as e:
-            motivo_fallback = f"Erro na API: {type(e).__name__} - {str(e)[:120]}"
+            motivo_fallback = f"Erro na API: {type(e).__name__} - {str(e)[:140]}"
 
     fallback = (
         f"**Plano de Ação Sugerido para {ocupacao_principal} ({municipio}):**\n"
