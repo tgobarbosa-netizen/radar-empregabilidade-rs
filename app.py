@@ -144,7 +144,12 @@ with tab1:
                     f"- **Termômetro de Remuneração:** A estimativa de **R$ {top1['salario_estimado']:,.2f}** reflete o padrão real de contratação declarado pelas empresas no Novo CAGED para o seu grau de instrução e município."
                 )
 
-            # Trilha gerada por IA
+            # Trilha gerada por IA com selo de status em tempo real
+            if resultado.get("gemini_ativo"):
+                st.caption("✨ Trilha de capacitação gerada em tempo real via **Google Gemini 2.5 Flash**")
+            else:
+                st.caption("ℹ️ Modo Contingência Local (Configure a `GEMINI_API_KEY` nos Secrets para ativar a IA Generativa em tempo real)")
+
             st.info(resultado["trilha_recomendada"])
         else:
             st.info("👈 Preencha seu perfil ao lado e clique em **Analisar Oportunidades** para rodar a inferência real.")
