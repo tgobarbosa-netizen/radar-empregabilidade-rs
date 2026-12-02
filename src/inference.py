@@ -429,14 +429,16 @@ def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municip
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
         try:
-            api_key = st.secrets.get("GEMINI_API_KEY")
+            api_key = st.secrets["GEMINI_API_KEY"]
         except Exception:
             api_key = None
+
+    motivo_fallback = "Chave GEMINI_API_KEY não encontrada nos Secrets"
 
     if api_key:
         try:
             from google import genai
-            client = genai.Client(api_key=api_key)
+            client = genai.Client(api_key=api_key.strip())
             prompt = (
                 f"Atue como um orientador de carreira focado no mercado do Rio Grande do Sul (ODS 8). "
                 f"Para um candidato com escolaridade '{escolaridade}' em '{municipio}' mirando a ocupação "
@@ -449,13 +451,14 @@ def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municip
             )
             if response and response.text:
                 return response.text, True
-        except Exception:
-            pass
+        except Exception as e:
+            motivo_fallback = f"Erro na API: {type(e).__name__} - {str(e)[:120]}"
 
     fallback = (
         f"**Plano de Ação Sugerido para {ocupacao_principal} ({municipio}):**\n"
         "- **Competências Técnicas:** Domínio dos fundamentos operacionais/analíticos exigidos pela CBO e leitura de indicadores.\n"
         "- **Ferramentas em Alta no RS:** Pacote Office/Excel Avançado, SQL/BI e ferramentas digitais colaborativas.\n"
-        "- **Próximo Passo Prático:** Estruturar um portfólio prático aplicado a problemas reais da região metropolitana ou do interior gaúcho."
+        "- **Próximo Passo Prático:** Estruturar um portfólio prático aplicado a problemas reais da região metropolitana ou do interior gaúcho.\n\n"
+        f"*(Diagnóstico técnico: {motivo_fallback})*"
     )
     return fallback, False
