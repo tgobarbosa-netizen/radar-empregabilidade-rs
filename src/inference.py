@@ -40,7 +40,6 @@ def _treinar_modelos_em_memoria(df_radar: pd.DataFrame, df_resumo: pd.DataFrame)
     if df_resumo.empty or df_radar.empty:
         return None, None
 
-    # Reconstrói amostra representativa ponderada pelos volumes reais do Novo CAGED (RS)
     df_mun_area = (
         df_radar[df_radar["granularidade"] == "Acumulado 12 Meses"]
         [["municipio", "area_cbo", "saldo_liquido", "salario_medio_admissao"]]
@@ -326,7 +325,7 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
                 "saldo_vagas_12m": total_vagas,
             })
 
-        recomendacao_llm = gerar_trilha_habilidades(
+        texto_trilha, ia_ativa = gerar_trilha_habilidades(
             ocupacao_principal=ocupacoes_reais[0]["ocupacao_limpa"],
             escolaridade=escolaridade,
             municipio=municipio,
@@ -336,9 +335,11 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
             "status": "modelos_reais_rs",
             "modo_neutro_aplicado": modo_neutro,
             "top_ocupacoes": ocupacoes_reais,
-            "trilha_recomendada": recomendacao_llm,
+            "trilha_recomendada": texto_trilha,
+            "gemini_ativo": ia_ativa,
         }
 
+    texto_trilha, ia_ativa = gerar_trilha_habilidades("Analista de Dados", escolaridade, municipio)
     return {
         "status": "fallback",
         "modo_neutro_aplicado": modo_neutro,
@@ -353,7 +354,8 @@ def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
                 "saldo_vagas_12m": 1200,
             }
         ],
-        "trilha_recomendada": gerar_trilha_habilidades("Analista de Dados", escolaridade, municipio),
+        "trilha_recomendada": texto_trilha,
+        "gemini_ativo": ia_ativa,
     }
 
 
@@ -419,9 +421,10 @@ def buscar_serie_historica_rs(area_cbo: str) -> List[Dict[str, Any]]:
     ]
 
 
-def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municipio: str) -> str:
+def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municipio: str) -> tuple[str, bool]:
     """
     Conecta com a API do Gemini (se configurada em Secrets/.env) ou aciona o fallback local.
+    Retorna (texto_gerado, flag_ia_ativa).
     """
     api_key = os.getenv("GEMINI_API_KEY")
     if not api_key:
@@ -444,13 +447,15 @@ def gerar_trilha_habilidades(ocupacao_principal: str, escolaridade: str, municip
                 model="gemini-2.5-flash",
                 contents=prompt,
             )
-            return response.text
+            if response and response.text:
+                return response.text, True
         except Exception:
             pass
 
-    return (
+    fallback = (
         f"**Plano de Ação Sugerido para {ocupacao_principal} ({municipio}):**\n"
         "- **Competências Técnicas:** Domínio dos fundamentos operacionais/analíticos exigidos pela CBO e leitura de indicadores.\n"
         "- **Ferramentas em Alta no RS:** Pacote Office/Excel Avançado, SQL/BI e ferramentas digitais colaborativas.\n"
         "- **Próximo Passo Prático:** Estruturar um portfólio prático aplicado a problemas reais da região metropolitana ou do interior gaúcho."
     )
+    return fallback, False
