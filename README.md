@@ -1,86 +1,158 @@
 # Radar de Empregabilidade & Demanda Ocupacional (RS)
 
-Sistema inteligente de apoio à decisão profissional e análise de absorção do mercado de trabalho no Rio Grande do Sul, desenvolvido como Projeto Final da disciplina de Inteligência Artificial (3º Semestre — Ciência de Dados e IA).
+Aplicação web de apoio à decisão profissional, construída sobre dados agregados do **Novo CAGED** para o Rio Grande do Sul. Projeto Final da disciplina de Inteligência Artificial, alinhado à **ODS 8**.
 
-## Integrantes do Grupo (Máx. 5)
-* [Nome Completo 1] — Engenharia de Dados & ETL
-* [Nome Completo 2] — Modelagem Preditiva (Machine Learning)
-* [Nome Completo 3] — Integração IA Generativa & Backend
-* [Nome Completo 4] — Front-end & UX (Streamlit)
-* [Nome Completo 5] — Engenharia de Requisitos, Negócio (ODS) & Documentação
+**Aplicação publicada:** https://radar-empregabilidade-rs.streamlit.app
 
 ---
 
-## 1. Alinhamento com os Objetivos de Desenvolvimento Sustentável (ODS)
+## Sumário
 
-### 1.1 ODS Escolhida e Meta Relacionada
-* **ODS 8:** Trabalho Decente e Crescimento Econômico.
-* **Meta 8.6:** Reduzir substancialmente a proporção de jovens sem emprego, educação ou formação, promovendo a inserção qualificada no mercado de trabalho.
+- [O problema](#o-problema)
+- [Funcionalidades](#funcionalidades)
+- [Como funciona](#como-funciona)
+- [Dados](#dados)
+- [Estrutura do repositório](#estrutura-do-repositório)
+- [Como executar](#como-executar)
+- [Limitações conhecidas](#limitações-conhecidas)
+- [Próximos passos](#próximos-passos)
+- [Equipe](#equipe)
 
-### 1.2 O Problema e Público Afetado
-Estudantes do ensino técnico, superior e jovens em busca de inserção ou recolocação profissional no Rio Grande do Sul enfrentam forte assimetria de informação: desconhecem quais ocupações realmente absorvem seu perfil demográfico e educacional, qual a remuneração realista de entrada e quais municípios apresentam demanda reprimida (escassez de mão de obra). Isso gera escolhas de carreira desalinhadas com o mercado regional e aumento do tempo de desocupação.
+## O problema
 
-### 1.3 Como a Solução Enfrenta o Problema
-A aplicação atua em duas frentes complementares:
-1. **Inferência de Perfil (Modo Estudante):** Estima as ocupações (CBO) com maior probabilidade de contratação e faixa salarial esperada a partir do perfil do usuário.
-2. **Engenharia Reversa de Demanda (Radar Regional):** Identifica municípios e áreas profissionais com alto Índice de Aquecimento (saldo líquido positivo de admissões + crescimento salarial), revelando onde há maior absorção de vagas.
+Estudantes e jovens em busca de trabalho costumam não saber quais ocupações contratam pessoas com o seu perfil, quanto se paga na entrada e em quais municípios há mais movimento. O projeto se relaciona à **ODS 8 (Trabalho Decente e Crescimento Econômico)**, **meta 8.6**: reduzir a proporção de jovens sem emprego, educação ou formação.
 
-### 1.4 Justificativa para o Uso de Inteligência Artificial
-Consultas estáticas em planilhas governamentais mostram apenas médias passadas isoladas. O uso de **Machine Learning (Classificação e Regressão)** permite capturar interações não lineares entre múltiplas variáveis simultâneas (idade, sexo, grau de instrução, município e grande área CBO) para calcular probabilidades personalizadas de absorção. Adicionalmente, a integração com um **Modelo de Linguagem (LLM)** traduz os indicadores numéricos em planos de ação práticos de capacitação para o usuário final.
+## Funcionalidades
 
----
+| Aba | O que faz |
+| :--- | :--- |
+|  **Modo Estudante** | A partir de município, idade, sexo, escolaridade e área, mostra até 5 ocupações (famílias CBO) mais prováveis, salário estimado e um plano de capacitação. |
+|  **Radar Reverso** | Mapa e ranking de municípios por área, com visão de 12 meses, trimestral ou mensal, além de séries históricas. |
+|  **Sobre o Projeto** | Justificativa, fontes e relação com a ODS 8. |
 
-## 2. Especificação de Requisitos
+Recursos adicionais:
 
-### 2.1 Histórias de Usuário (User Stories)
-* **US01 (Estudante):** *Como estudante ou candidato, quero informar minha idade, gênero, escolaridade, município e área de interesse para visualizar minhas Top 5 ocupações mais prováveis e a faixa salarial estimada.*
-* **US02 (Análise Reversa):** *Como estudante ou orientador educacional, quero selecionar uma área de atuação (ou município) para descobrir quais cidades ou setores do RS estão com maior aquecimento de contratações e escassez relativa de profissionais.*
-* **US03 (Plano de Ação):** *Como usuário do sistema, quero receber recomendações personalizadas de habilidades técnicas e comportamentais exigidas para a ocupação prevista.*
+- **Filtros em cascata** por subcategoria e nível hierárquico da CBO.
+- **Modo Neutro:** calcula a previsão para os dois sexos e usa a média, de modo que o sexo informado não altera o resultado.
+- **IA generativa:** a API do Google Gemini escreve o plano de capacitação. Sem chave ou em caso de falha, o app exibe um texto padrão.
 
-### 2.2 Requisitos Funcionais (RF)
-* **RF01 — Parametrização de Perfil:** O sistema deve permitir a entrada estruturada de idade, sexo, nível de escolaridade, município (RS) e grande grupo ocupacional.
-* **RF02 — Inferência Preditiva de Ocupação:** O pipeline de ML deve processar os parâmetros de entrada e retornar as 5 ocupações (Subgrupos CBO) com maior probabilidade de contratação.
-* **RF03 — Estimativa Salarial:** O sistema deve calcular a faixa salarial esperada de admissão com base no perfil e na CBO inferida.
-* **RF04 — Radar Reverso de Demanda:** O sistema deve calcular e ranquear o *Índice de Aquecimento Ocupacional* (baseado no saldo líquido de admissões e variação salarial) por município ou área.
-* **RF05 — Recomendação Generativa:** O sistema deve enviar o resultado estruturado da inferência a uma API de LLM para gerar orientações de qualificação (com *fallback* local caso a API esteja indisponível).
-* **RF06 — Visualização Comparativa:** A interface deve exibir gráficos interativos comparando o perfil consultado com a média histórica do estado.
+## Como funciona
 
-### 2.3 Requisitos Não Funcionais (RNF)
-* **RNF01 — Privacidade e LGPD:** Nenhum dado pessoal identificável (nome, CPF, e-mail) será coletado ou persistido em banco de dados; todo o processamento ocorre em sessão.
-* **RNF02 — Desempenho:** O tempo total entre o envio do formulário e a exibição completa dos resultados (ML + gráficos + LLM) deve ser inferior a 4 segundos.
-* **RNF03 — Mitigação de Viés Algorítmico:** Como bases históricas refletem desigualdades salariais de gênero, o sistema deve permitir visualizar a projeção tanto com o filtro demográfico quanto em modo neutro (apenas escolaridade e região), documentando essa limitação na interface.
-* **RNF04 — Disponibilidade:** A aplicação deve estar hospedada em nuvem (Streamlit Community Cloud) e ser executável localmente via ambiente virtual Python.
+```text
+Perfil do usuário
+      │
+      ▼
+Classificador (Random Forest) ──► probabilidade de cada família CBO
+      │
+      ▼
+Filtros de subcategoria e nível ──► até 5 ocupações
+      │
+      ▼
+Regressor (Random Forest) ──► salário estimado por ocupação
+      │
+      ▼
+Gemini (ou texto padrão) ──► plano de capacitação
+```
 
----
+| Componente | Entradas | Saída |
+| :--- | :--- | :--- |
+| `RandomForestClassifier` | município, idade, sexo, escolaridade, área | probabilidade entre 40 famílias CBO |
+| `RandomForestRegressor` | as mesmas + código CBO | salário estimado |
 
-## 3. Arquitetura e Tecnologias Utilizadas
+O Radar Reverso **não usa machine learning**: ele filtra e agrega dados já calculados.
 
-* **Fonte de Dados:** Microdados do Novo CAGED (Ministério do Trabalho e Emprego — últimos 12 meses, recorte Rio Grande do Sul) + Tabela Oficial CBO.
-* **ETL & Manipulação:** Python 3.11, `pandas`, `numpy`, `pyarrow` (armazenamento otimizado em `.parquet`).
-* **Machine Learning:** `scikit-learn`, `lightgbm` (Classificação multiclasse para probabilidade de CBO e Regressão para salário de admissão), `joblib`.
-* **IA Generativa:** API Google Gemini (com dicionário local de fallback).
-* **Interface & Visualização:** `streamlit`, `plotly`.
-* **Gestão de Sprints:** Consulte o plano completo em [`docs/PLANO_DE_TRABALHO.md`](docs/PLANO_DE_TRABALHO.md).
+Os modelos salvos em `models/` foram gerados com **scikit-learn 1.6.1**. Se não puderem ser carregados, o app treina modelos substitutos em memória com **dados simulados** a partir das bases agregadas. Os resultados desse modo são diferentes e servem apenas como contingência.
 
----
+**Tecnologias:** Python, Streamlit, Plotly, pandas, NumPy, scikit-learn, joblib, PyArrow e API REST do Google Gemini.
 
-## 4. Como Executar o Projeto Localmente
+## Dados
+
+| Arquivo | Conteúdo |
+| :--- | :--- |
+| `data/radar_agregado_rs.parquet` | Indicadores por área, município e período (497 municípios, 6 áreas, 05/2025 a 04/2026). |
+| `data/resumo_cbo_rs.parquet` | Salário médio e admissões por trimestre para 40 famílias CBO. |
+| `data/cbo_dicionario.csv` | Nomes das famílias ocupacionais da CBO. |
+
+**Fonte:** microdados do Novo CAGED (Ministério do Trabalho e Emprego) e Classificação Brasileira de Ocupações (CBO 2002).
+
+## Estrutura do repositório
+
+```text
+radar-empregabilidade-rs/
+├── app.py                  # Interface Streamlit
+├── src/
+│   └── inference.py        # Carga de dados, modelos, filtros e Gemini
+├── data/                   # Bases agregadas e dicionário CBO
+├── models/                 # Modelos serializados (.joblib)
+├── docs/
+│   └── PLANO_DE_TRABALHO.md
+├── .devcontainer/          # Ambiente para GitHub Codespaces
+└── requirements.txt
+```
+
+## Como executar
+
+Pré-requisito: **Python 3.11 ou 3.12**.
 
 ```bash
-# 1. Clonar o repositório
-git clone [https://github.com/tgobarbosa-netizen/radar-empregabilidade-rs.git](https://github.com/tgobarbosa-netizen/radar-empregabilidade-rs.git)
+git clone https://github.com/tgobarbosa-netizen/radar-empregabilidade-rs.git
 cd radar-empregabilidade-rs
 
-# 2. Criar e ativar ambiente virtual
 python -m venv venv
-venv\Scripts\activate     # Windows
-# source venv/bin/activate  # Linux/Mac
+venv\Scripts\activate          # Windows
+# source venv/bin/activate     # Linux/Mac
 
-# 3. Instalar dependências
 pip install -r requirements.txt
+pip install scikit-learn==1.6.1   # versão usada para salvar os modelos
 
-# 4. Configurar variável de ambiente da LLM (opcional, possui fallback)
-set GEMINI_API_KEY="sua_chave_aqui"
-
-# 5. Executar a aplicação
 streamlit run app.py
+```
+
+### Chave do Gemini (opcional)
+
+```bash
+# Windows (PowerShell)
+$env:GEMINI_API_KEY="sua_chave"
+
+# Linux/Mac
+export GEMINI_API_KEY="sua_chave"
+```
+
+No Streamlit Community Cloud, cadastre `GEMINI_API_KEY` em **Secrets**. Nunca envie a chave para o repositório.
+
+## Privacidade
+
+O app não pede nome, CPF ou e-mail e não grava o formulário em banco de dados. Quando o Gemini está ativo, são enviados à API: escolaridade, município, ocupação, subcategoria e nível hierárquico.
+
+## Limitações conhecidas
+
+- **As estimativas não são uma previsão de contratação.** A porcentagem é a saída do classificador e não representa a chance real de conseguir a vaga.
+- **Salários estimados podem ficar muito acima da média observada** nas bases do próprio projeto. Use apenas como referência didática.
+- **Cobertura de ocupações restrita a 40 famílias CBO.** Em Tecnologia e Dados há apenas uma (2124). Algumas subcategorias não têm nenhuma, e nesses casos o filtro é ignorado.
+- **O gráfico de salário por escolaridade é uma simulação:** aplica multiplicadores fixos sobre a média da área.
+- **Trimestres das pontas são parciais** (2025-T2 e 2026-T2), o que afeta a comparação entre períodos.
+- **Indicadores de saldo precisam de validação:** não há valores negativos na base e os totais divergem entre as visões mensal, trimestral e anual.
+- **Reprodutibilidade:** os scripts de ETL e de treinamento ainda não estão no repositório, e não há métricas de avaliação publicadas.
+- **O Modo Neutro não elimina todo viés:** o modelo continua treinado com a variável sexo.
+- **O plano gerado por IA não consulta dados de vagas** e pode conter imprecisões.
+
+## Próximos passos
+
+- [ ] Publicar o pipeline de ETL e o script de treinamento
+- [ ] Avaliar os modelos (acurácia Top-5, F1 e erro médio salarial)
+- [ ] Corrigir a calibração do salário estimado
+- [ ] Revisar o cálculo do saldo e documentar o Índice de Aquecimento
+- [ ] Ampliar a cobertura de famílias CBO
+- [ ] Fixar as versões das dependências
+
+## Equipe
+
+| Integrante | Responsabilidade |
+| :--- | :--- |
+| _Thiago Barbosa_ | Engenharia de Dados e ETL |
+| _Natã Cardoso_ | Modelagem Preditiva |
+| _Guilherme_ | Backend e IA Generativa |
+| _Guilherme Guimarães_ | Front-end e UX |
+| _Nome_ | Negócio (ODS), QA e Documentação |
+
+Cronograma e divisão de sprints em [`docs/PLANO_DE_TRABALHO.md`](docs/PLANO_DE_TRABALHO.md).
