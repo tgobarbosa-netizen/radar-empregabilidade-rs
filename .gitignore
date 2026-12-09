@@ -12,9 +12,11 @@ __pycache__/
 .env
 .streamlit/secrets.toml
 
-# Dados Brutos Pesados
+# Dados brutos e intermediários pesados
 data/raw/
+data/dataset_treino_rs.parquet
 *.csv
+!data/cbo_dicionario.csv
 *.zip
 *.7z
 

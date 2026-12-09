@@ -1,6 +1,6 @@
 # Radar de Empregabilidade & Demanda Ocupacional (RS)
 
-Aplicação web de apoio à decisão profissional, construída sobre dados agregados do **Novo CAGED** para o Rio Grande do Sul. Projeto Final da disciplina de Inteligência Artificial, alinhado à **ODS 8**.
+Aplicação web de apoio à decisão profissional para jovens universitários, construída sobre microdados do **Novo CAGED** para o Rio Grande do Sul. Projeto Final da disciplina de Inteligência Artificial, alinhado à **ODS 8**.
 
 **Aplicação publicada:** https://radar-empregabilidade-rs.streamlit.app
 
@@ -11,7 +11,8 @@ Aplicação web de apoio à decisão profissional, construída sobre dados agreg
 - [O problema](#o-problema)
 - [Funcionalidades](#funcionalidades)
 - [Como funciona](#como-funciona)
-- [Dados](#dados)
+- [Desempenho dos modelos](#desempenho-dos-modelos)
+- [Dados e pipeline](#dados-e-pipeline)
 - [Estrutura do repositório](#estrutura-do-repositório)
 - [Como executar](#como-executar)
 - [Limitações conhecidas](#limitações-conhecidas)
@@ -26,15 +27,15 @@ Estudantes e jovens em busca de trabalho costumam não saber quais ocupações c
 
 | Aba | O que faz |
 | :--- | :--- |
-|  **Modo Estudante** | A partir de município, idade, sexo, escolaridade e área, mostra até 5 ocupações (famílias CBO) mais prováveis, salário estimado e um plano de capacitação. |
-|  **Radar Reverso** | Mapa e ranking de municípios por área, com visão de 12 meses, trimestral ou mensal, além de séries históricas. |
-|  **Sobre o Projeto** | Justificativa, fontes e relação com a ODS 8. |
+| **Modo Estudante** | Cards de KPI da área escolhida (salário médio de entrada e variação, fatia das contratações, ocupação que mais contrata e a mais bem paga). A partir de município, idade, sexo, escolaridade e área, mostra até 5 ocupações (famílias CBO) com maior afinidade, salário estimado e um plano de capacitação em cards. |
+| **Radar Reverso** | Mapa e ranking de municípios por área, com visão de 12 meses, trimestral ou mensal, séries históricas, salário estimado por escolaridade e distribuição por nível hierárquico. |
+| **Sobre o Projeto** | Justificativa, fontes, relação com a ODS 8 e métricas dos modelos. |
 
 Recursos adicionais:
 
-- **Filtros em cascata** por subcategoria e nível hierárquico da CBO.
+- **Filtros em cascata** por área, subcategoria e nível hierárquico da CBO. Só aparecem opções que têm ocupações no modelo.
 - **Modo Neutro:** calcula a previsão para os dois sexos e usa a média, de modo que o sexo informado não altera o resultado.
-- **IA generativa:** a API do Google Gemini escreve o plano de capacitação. Sem chave ou em caso de falha, o app exibe um texto padrão.
+- **IA generativa:** a API do Google Gemini devolve o plano de capacitação em JSON (competências, ferramentas, onde aprender e próximo passo), exibido em cards. Sem chave ou em caso de falha, o app mostra um plano padrão por área no mesmo formato.
 
 ## Como funciona
 
@@ -42,16 +43,16 @@ Recursos adicionais:
 Perfil do usuário
       │
       ▼
-Classificador (Random Forest) ──► probabilidade de cada família CBO
+Classificador (Random Forest) ──► afinidade com cada família CBO
       │
       ▼
-Filtros de subcategoria e nível ──► até 5 ocupações
+Filtros de área, subcategoria e nível ──► até 5 ocupações
       │
       ▼
 Regressor (Random Forest) ──► salário estimado por ocupação
       │
       ▼
-Gemini (ou texto padrão) ──► plano de capacitação
+Gemini (ou plano padrão) ──► plano de capacitação em cards
 ```
 
 | Componente | Entradas | Saída |
@@ -61,19 +62,56 @@ Gemini (ou texto padrão) ──► plano de capacitação
 
 O Radar Reverso **não usa machine learning**: ele filtra e agrega dados já calculados.
 
-Os modelos salvos em `models/` foram gerados com **scikit-learn 1.6.1**. Se não puderem ser carregados, o app treina modelos substitutos em memória com **dados simulados** a partir das bases agregadas. Os resultados desse modo são diferentes e servem apenas como contingência.
+**Mapeamento de áreas.** A classificação de cada CBO em Grande Área fica em `src/cbo_areas.py`. A versão corrigida (`v2`) é usada na interface. Os modelos atuais foram treinados com a regra do notebook original (`legado`), e o app entrega a área no formato que cada modelo espera, conforme `models/metadata.json`.
 
-**Tecnologias:** Python, Streamlit, Plotly, pandas, NumPy, scikit-learn, joblib, PyArrow e API REST do Google Gemini.
+**Tecnologias:** Python, Streamlit, Plotly, pandas, NumPy, scikit-learn, joblib, PyArrow, Google BigQuery (Base dos Dados) e API REST do Google Gemini.
 
-## Dados
+## Desempenho dos modelos
+
+Validação temporal: treino em 2025-T2 a 2026-T1 e teste em 2026-T2 (dados de 05/2025 a 04/2026).
+
+| Modelo | Métrica | Valor |
+| :--- | :--- | :--- |
+| Classificador | Acurácia Top-1 | 50,2% |
+| Classificador | Acurácia Top-5 | 83,8% |
+| Classificador | F1 ponderado | 0,421 |
+| Regressor | MAE | R$ 297,54 |
+| Regressor | R² | 0,394 |
+
+Métricas registradas na execução de `notebooks/Busca_CAGED.ipynb`. O teste usa a área real da ocupação como entrada, como acontece no app quando o usuário escolhe a área.
+
+## Dados e pipeline
 
 | Arquivo | Conteúdo |
 | :--- | :--- |
 | `data/radar_agregado_rs.parquet` | Indicadores por área, município e período (497 municípios, 6 áreas, 05/2025 a 04/2026). |
-| `data/resumo_cbo_rs.parquet` | Salário médio e admissões por trimestre para 40 famílias CBO. |
-| `data/cbo_dicionario.csv` | Nomes das famílias ocupacionais da CBO. |
+| `data/resumo_cbo_rs.parquet` | Salário médio e admissões por trimestre para as 40 famílias CBO do modelo. |
+| `data/cbo_dicionario.csv` | Nomes das famílias ocupacionais da CBO 2002. |
+| `models/metadata.json` | Mapeamento de áreas usado no treino, versão do scikit-learn e métricas. |
 
-**Fonte:** microdados do Novo CAGED (Ministério do Trabalho e Emprego) e Classificação Brasileira de Ocupações (CBO 2002).
+**Fontes:** microdados do Novo CAGED (Ministério do Trabalho e Emprego) e diretório de municípios do IBGE, consultados no **Google BigQuery** pelo projeto **Base dos Dados**; Classificação Brasileira de Ocupações (CBO 2002).
+
+### Reproduzir os dados e os modelos
+
+- `notebooks/Busca_CAGED.ipynb` — notebook original (Colab) que gerou os arquivos atuais, com as saídas da execução.
+- `pipeline/etl_caged.py` — versão revisada do ETL: consulta o BigQuery e gera os `.parquet` e o dicionário CBO.
+- `pipeline/treino_modelos.py` — treina, avalia e grava os modelos e o `metadata.json`.
+
+No Google Colab, a partir da raiz do repositório:
+
+```python
+!git clone https://github.com/tgobarbosa-netizen/radar-empregabilidade-rs.git
+%cd radar-empregabilidade-rs
+!pip install -q basedosdados scikit-learn==1.7.2
+
+from google.colab import auth
+auth.authenticate_user()
+
+%run pipeline/etl_caged.py --billing-project SEU_PROJETO_GCP
+%run pipeline/treino_modelos.py
+```
+
+Depois, suba para o repositório os arquivos atualizados de `data/` (exceto `dataset_treino_rs.parquet`) e `models/`. O app lê o `metadata.json` e passa a usar o mapeamento corrigido automaticamente. A consulta ao BigQuery usa a cota gratuita do projeto informado em `--billing-project`.
 
 ## Estrutura do repositório
 
@@ -81,9 +119,15 @@ Os modelos salvos em `models/` foram gerados com **scikit-learn 1.6.1**. Se não
 radar-empregabilidade-rs/
 ├── app.py                  # Interface Streamlit
 ├── src/
-│   └── inference.py        # Carga de dados, modelos, filtros e Gemini
+│   ├── inference.py        # Carga de dados, modelos, filtros, KPIs e Gemini
+│   └── cbo_areas.py        # Mapeamento CBO → área, subcategoria e nível
+├── pipeline/
+│   ├── etl_caged.py        # ETL: BigQuery (Novo CAGED + IBGE) → data/
+│   └── treino_modelos.py   # Treino e avaliação → models/
+├── notebooks/
+│   └── Busca_CAGED.ipynb   # Notebook original de ETL e treino (Colab)
 ├── data/                   # Bases agregadas e dicionário CBO
-├── models/                 # Modelos serializados (.joblib)
+├── models/                 # Modelos (.joblib) e metadata.json
 ├── docs/
 │   └── PLANO_DE_TRABALHO.md
 ├── .devcontainer/          # Ambiente para GitHub Codespaces
@@ -92,7 +136,7 @@ radar-empregabilidade-rs/
 
 ## Como executar
 
-Pré-requisito: **Python 3.11 ou 3.12**.
+Pré-requisito: **Python 3.11 a 3.14**.
 
 ```bash
 git clone https://github.com/tgobarbosa-netizen/radar-empregabilidade-rs.git
@@ -103,10 +147,10 @@ venv\Scripts\activate          # Windows
 # source venv/bin/activate     # Linux/Mac
 
 pip install -r requirements.txt
-pip install scikit-learn==1.6.1   # versão usada para salvar os modelos
-
 streamlit run app.py
 ```
+
+Os modelos em `models/` estão salvos com **scikit-learn 1.7.2**, a versão fixada no `requirements.txt`. Se eles não puderem ser carregados, o app avisa na tela e usa modelos de contingência treinados com dados simulados.
 
 ### Chave do Gemini (opcional)
 
@@ -118,32 +162,30 @@ $env:GEMINI_API_KEY="sua_chave"
 export GEMINI_API_KEY="sua_chave"
 ```
 
-No Streamlit Community Cloud, cadastre `GEMINI_API_KEY` em **Secrets**. Nunca envie a chave para o repositório.
+No Streamlit Community Cloud, cadastre `GEMINI_API_KEY` em **Secrets**. Nunca envie a chave para o repositório. O app envia a chave no cabeçalho da requisição e não mostra erros da API na tela.
 
 ## Privacidade
 
-O app não pede nome, CPF ou e-mail e não grava o formulário em banco de dados. Quando o Gemini está ativo, são enviados à API: escolaridade, município, ocupação, subcategoria e nível hierárquico.
+O app não pede nome, CPF ou e-mail e não grava o formulário em banco de dados. Quando o Gemini está ativo, são enviados à API: escolaridade, município, ocupação, área, subcategoria e nível hierárquico.
 
 ## Limitações conhecidas
 
-- **As estimativas não são uma previsão de contratação.** A porcentagem é a saída do classificador e não representa a chance real de conseguir a vaga.
-- **Salários estimados podem ficar muito acima da média observada** nas bases do próprio projeto. Use apenas como referência didática.
-- **Cobertura de ocupações restrita a 40 famílias CBO.** Em Tecnologia e Dados há apenas uma (2124). Algumas subcategorias não têm nenhuma, e nesses casos o filtro é ignorado.
-- **O gráfico de salário por escolaridade é uma simulação:** aplica multiplicadores fixos sobre a média da área.
-- **Trimestres das pontas são parciais** (2025-T2 e 2026-T2), o que afeta a comparação entre períodos.
-- **Indicadores de saldo precisam de validação:** não há valores negativos na base e os totais divergem entre as visões mensal, trimestral e anual.
-- **Reprodutibilidade:** os scripts de ETL e de treinamento ainda não estão no repositório, e não há métricas de avaliação publicadas.
+- **A afinidade não é previsão de contratação.** É a saída do classificador, normalizada entre as ocupações da área escolhida.
+- **Cobertura de 40 famílias CBO.** Em Tecnologia e Dados há apenas uma (2124). Por isso a interface só mostra as subcategorias e os níveis com ocupações cobertas.
+- **Os modelos e o Radar Reverso atuais usam o mapeamento de áreas legado.** No Radar Reverso, por exemplo, "Logística e Transporte" reúne sobretudo o grupo CBO 52 (vendedores) e "Tecnologia e Dados" inclui engenheiros e técnicos (grupos 21 e 31). O Modo Estudante já usa o mapeamento corrigido. Rodar o pipeline revisado resolve as duas coisas.
+- **Saldo de vagas no Radar Reverso atual:** o notebook original descartou municípios com saldo ≤ 0, por isso não há valores negativos e os totais divergem entre as visões. O pipeline revisado mantém os negativos e adiciona a coluna `admissoes`.
+- **Trimestres das pontas são parciais** (2025-T2 e 2026-T2). Os KPIs comparam só trimestres completos.
 - **O Modo Neutro não elimina todo viés:** o modelo continua treinado com a variável sexo.
 - **O plano gerado por IA não consulta dados de vagas** e pode conter imprecisões.
 
 ## Próximos passos
 
-- [ ] Publicar o pipeline de ETL e o script de treinamento
-- [ ] Avaliar os modelos (acurácia Top-5, F1 e erro médio salarial)
-- [ ] Corrigir a calibração do salário estimado
-- [ ] Revisar o cálculo do saldo e documentar o Índice de Aquecimento
+- [x] Publicar o pipeline de ETL e o script de treinamento
+- [x] Avaliar os modelos (acurácia Top-5, F1 e erro médio salarial)
+- [x] Corrigir a calibração do salário estimado
+- [x] Fixar as versões das dependências
+- [ ] Rodar o pipeline revisado (mapeamento v2 e saldo com negativos) e atualizar `data/` e `models/`
 - [ ] Ampliar a cobertura de famílias CBO
-- [ ] Fixar as versões das dependências
 
 ## Equipe
 

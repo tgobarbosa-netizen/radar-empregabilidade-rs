@@ -1,156 +1,49 @@
+import html
+import json
+import logging
 import os
-from typing import Dict, List, Any
+from typing import Any, Dict, List, Optional, Tuple
+
 import numpy as np
 import pandas as pd
 import requests
 import streamlit as st
 from sklearn.compose import ColumnTransformer
-from sklearn.preprocessing import OneHotEncoder, StandardScaler
-from sklearn.pipeline import Pipeline
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
+from sklearn.pipeline import Pipeline
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+
+from src.cbo_areas import (
+    AREAS_SUBCATEGORIAS,
+    NIVEIS_HIERARQUICOS,
+    TODAS_SUBCATEGORIAS,
+    TODOS_NIVEIS,
+    area_cbo_legado,
+    area_por_versao,
+    area_subcategoria_cbo,
+    classificar_nivel_cbo,
+)
 
 try:
     import joblib
-except ImportError:
+except ImportError:  # pragma: no cover
     joblib = None
 
+log = logging.getLogger("radar")
 
-NIVEIS_HIERARQUICOS = [
-    "Todos os níveis (Automático)",
-    "Operacional & Execução",
-    "Técnico & Supervisão",
-    "Analista & Nível Superior",
-    "Especialista Sênior (TI & Engenharia)",
-    "Gerência Comercial & Operações",
-    "Diretoria & Gestão Executiva",
-]
-
+# Mantido por compatibilidade com app.py: {área: ["Todas as subcategorias", ...]}
 SUBCATEGORIAS_POR_AREA: Dict[str, List[str]] = {
-    "Tecnologia e Dados": [
-        "Todas as subcategorias",
-        "Desenvolvimento de Sistemas & Dados",
-        "Infraestrutura, Redes & Suporte Técnico",
-        "Gestão & Governança de TI",
-    ],
-    "Administração e Negócios": [
-        "Todas as subcategorias",
-        "Contabilidade, Finanças & Economia",
-        "Comercial, Marketing & Recursos Humanos",
-        "Apoio Administrativo & Atendimento",
-    ],
-    "Engenharia e Indústria": [
-        "Todas as subcategorias",
-        "Engenharia Civil, Mecânica & Produção",
-        "Técnicos Industriais & Manutenção",
-        "Operação Fabril, Metalurgia & Obras",
-    ],
-    "Saúde e Ciências Biológicas": [
-        "Todas as subcategorias",
-        "Medicina, Enfermagem Superior & Terapias",
-        "Técnicos & Auxiliares de Enfermagem/Saúde",
-        "Apoio Hospitalar & Cuidados",
-    ],
-    "Logística e Transporte": [
-        "Todas as subcategorias",
-        "Gestão Logística & Despacho",
-        "Transporte Rodoviário & Motoristas",
-        "Armazenagem, Estoque & Movimentação",
-    ],
-    "Comércio e Serviços": [
-        "Todas as subcategorias",
-        "Vendas & Operação de Lojas/Mercados",
-        "Alimentação, Gastronomia & Hotelaria",
-        "Segurança, Limpeza & Serviços Gerais",
-    ],
+    area: [TODAS_SUBCATEGORIAS] + subs for area, subs in AREAS_SUBCATEGORIAS.items()
 }
 
-
-def classificar_nivel_cbo(cbo_4: str, salario_ref: float = None) -> str:
-    """
-    Granula o nível hierárquico cruzando a taxonomia oficial da CBO 2002 (4 dígitos)
-    com a natureza da família ocupacional.
-    """
-    cbo_str = str(cbo_4).zfill(4)
-    p1 = cbo_str[0]
-    p2 = cbo_str[:2]
-    p3 = cbo_str[:3]
-
-    if p1 == "1":
-        if p2 in {"11", "12"} or cbo_str in {"1311", "1312", "1313", "1421", "1422", "1425"}:
-            return "Diretoria & Gestão Executiva"
-        if salario_ref is not None and salario_ref >= 9500:
-            return "Diretoria & Gestão Executiva"
-        return "Gerência Comercial & Operações"
-
-    if p1 == "2":
-        if p3 in {"212", "213", "214", "201", "202"}:
-            return "Especialista Sênior (TI & Engenharia)"
-        return "Analista & Nível Superior"
-
-    if p1 == "3":
-        return "Técnico & Supervisão"
-
-    return "Operacional & Execução"
+# Trimestres com os 3 meses completos na base (05/2025 a 04/2026).
+# 2025-T2 (só mai-jun) e 2026-T2 (só abr) são parciais.
+TRIMESTRES_PARCIAIS = {"2025-T2", "2026-T2"}
 
 
-def mapear_area_e_subcategoria(cbo_4: str) -> tuple[str, str]:
-    """
-    Mapeia cada código CBO (4 dígitos) para (Grande Área, Subcategoria)
-    respeitando a árvore da CBO 2002 e os 6 níveis hierárquicos.
-    """
-    cbo_str = str(cbo_4).zfill(4)
-    p1 = cbo_str[0]
-    p2 = cbo_str[:2]
-    p3 = cbo_str[:3]
-
-    # 1. Tecnologia e Dados
-    if p2 in {"21", "31"} and p3 in {"212", "317"} or cbo_str.startswith("1425"):
-        if cbo_str.startswith("1425"):
-            return "Tecnologia e Dados", "Gestão & Governança de TI"
-        if cbo_str in {"2123", "3172"}:
-            return "Tecnologia e Dados", "Infraestrutura, Redes & Suporte Técnico"
-        return "Tecnologia e Dados", "Desenvolvimento de Sistemas & Dados"
-
-    # 2. Administração e Negócios
-    if p2 in {"12", "13", "14", "25", "41", "42"} and p3 != "414":
-        if p3 in {"252", "413"} and cbo_str in {"2522", "2525", "4131", "4132"}:
-            return "Administração e Negócios", "Contabilidade, Finanças & Economia"
-        if p2 in {"12", "13", "14"} or cbo_str in {"2521", "2523", "2524", "3541"}:
-            return "Administração e Negócios", "Comercial, Marketing & Recursos Humanos"
-        return "Administração e Negócios", "Apoio Administrativo & Atendimento"
-
-    # 3. Engenharia e Indústria
-    if (p1 in {"3", "7", "8", "9"} and p2 not in {"31", "32", "35", "78"}) or p3 in {"213", "214"}:
-        if p3 in {"213", "214"}:
-            return "Engenharia e Indústria", "Engenharia Civil, Mecânica & Produção"
-        if p1 == "3":
-            return "Engenharia e Indústria", "Técnicos Industriais & Manutenção"
-        return "Engenharia e Indústria", "Operação Fabril, Metalurgia & Obras"
-
-    # 4. Saúde e Ciências Biológicas
-    if p2 in {"22", "32"} or p3 in {"515", "516"}:
-        if p1 == "2":
-            return "Saúde e Ciências Biológicas", "Medicina, Enfermagem Superior & Terapias"
-        if p1 == "3":
-            return "Saúde e Ciências Biológicas", "Técnicos & Auxiliares de Enfermagem/Saúde"
-        return "Saúde e Ciências Biológicas", "Apoio Hospitalar & Cuidados"
-
-    # 5. Logística e Transporte
-    if p2 == "78" or p3 in {"414", "342", "141"}:
-        if p3 in {"141", "342"}:
-            return "Logística e Transporte", "Gestão Logística & Despacho"
-        if p3 == "782":
-            return "Logística e Transporte", "Transporte Rodoviário & Motoristas"
-        return "Logística e Transporte", "Armazenagem, Estoque & Movimentação"
-
-    # 6. Comércio e Serviços
-    if p3 in {"513", "512"}:
-        return "Comércio e Serviços", "Alimentação, Gastronomia & Hotelaria"
-    if p3 in {"514", "517", "519"}:
-        return "Comércio e Serviços", "Segurança, Limpeza & Serviços Gerais"
-    return "Comércio e Serviços", "Vendas & Operação de Lojas/Mercados"
-
-
+# ==============================================================================
+# Carga de dados e modelos
+# ==============================================================================
 @st.cache_data
 def carregar_dados_apoio():
     """Carrega as bases agregadas do RS (.parquet) e o dicionário CBO (.csv)."""
@@ -160,6 +53,8 @@ def carregar_dados_apoio():
 
     df_radar = pd.read_parquet(radar_path) if os.path.exists(radar_path) else pd.DataFrame()
     df_resumo = pd.read_parquet(resumo_path) if os.path.exists(resumo_path) else pd.DataFrame()
+    if not df_resumo.empty:
+        df_resumo["cbo_4"] = df_resumo["cbo_4"].astype(str).str.zfill(4)
 
     mapa_cbo = {}
     if os.path.exists(cbo_path):
@@ -169,10 +64,20 @@ def carregar_dados_apoio():
     return df_radar, df_resumo, mapa_cbo
 
 
+@st.cache_data
+def carregar_metadados_modelos() -> Dict[str, Any]:
+    """Lê models/metadata.json (versão do mapeamento de áreas usada no treino e métricas)."""
+    caminho = os.path.join("models", "metadata.json")
+    if os.path.exists(caminho):
+        with open(caminho, encoding="utf-8") as f:
+            return json.load(f)
+    return {"mapeamento_area": "legado"}
+
+
 def _treinar_modelos_em_memoria(df_radar: pd.DataFrame, df_resumo: pd.DataFrame):
     """
-    Constrói e treina os pipelines RandomForest diretamente na versão nativa do scikit-learn
-    do servidor utilizando os dados reais agregados do Novo CAGED (RS).
+    CONTINGÊNCIA: só é usado se os .joblib não puderem ser carregados.
+    Treina modelos com dados SIMULADOS a partir das bases agregadas.
     """
     if df_resumo.empty or df_radar.empty:
         return None, None
@@ -185,15 +90,12 @@ def _treinar_modelos_em_memoria(df_radar: pd.DataFrame, df_resumo: pd.DataFrame)
     if df_mun_area.empty:
         return None, None
 
-    df_cbo_agg = (
-        df_resumo.groupby("cbo_4", as_index=False)
-        .agg(salario_cbo=("salario_medio", "mean"), peso_cbo=("total_admissoes", "sum"))
+    df_cbo_agg = df_resumo.groupby("cbo_4", as_index=False).agg(
+        salario_cbo=("salario_medio", "mean"), peso_cbo=("total_admissoes", "sum")
     )
-    df_cbo_agg["cbo_4"] = df_cbo_agg["cbo_4"].astype(str).str.zfill(4)
-    df_cbo_agg["area_cbo"] = df_cbo_agg["cbo_4"].apply(lambda c: mapear_area_e_subcategoria(c)[0])
+    df_cbo_agg["area_cbo"] = df_cbo_agg["cbo_4"].apply(area_cbo_legado)
 
     rng = np.random.default_rng(42)
-    registros = []
     escolaridades = [
         ("Fundamental Completo", 0.78, 30),
         ("Médio Incompleto", 0.82, 22),
@@ -202,549 +104,615 @@ def _treinar_modelos_em_memoria(df_radar: pd.DataFrame, df_resumo: pd.DataFrame)
         ("Superior Completo", 1.32, 28),
         ("Pós-Graduação", 1.55, 34),
     ]
-    sexos = ["Feminino", "Masculino"]
-
+    registros = []
     top_muns = df_mun_area.sort_values("saldo_liquido", ascending=False).head(60)
     sal_mediana_geral = float(df_cbo_agg["salario_cbo"].median())
 
     for _, row_m in top_muns.iterrows():
-        area = row_m["area_cbo"]
-        fator_mun = float(row_m["salario_medio_admissao"]) / sal_mediana_geral if sal_mediana_geral > 0 else 1.0
-        fator_mun = float(np.clip(fator_mun, 0.75, 1.45))
-
-        cbos_area = df_cbo_agg[df_cbo_agg["area_cbo"] == area]
+        fator_mun = float(np.clip(float(row_m["salario_medio_admissao"]) / sal_mediana_geral, 0.75, 1.45))
+        cbos_area = df_cbo_agg[df_cbo_agg["area_cbo"] == row_m["area_cbo"]]
         if cbos_area.empty:
             cbos_area = df_cbo_agg.head(10)
-
         for _, row_c in cbos_area.iterrows():
             for esc, fator_esc, idade_base in escolaridades:
-                for sx in sexos:
+                for sx in ["Feminino", "Masculino"]:
                     idade_sim = int(np.clip(idade_base + rng.integers(-4, 8), 18, 60))
                     sal_sim = float(row_c["salario_cbo"]) * fator_mun * fator_esc * (1 + (idade_sim - 22) * 0.008)
                     registros.append({
-                        "municipio": row_m["municipio"],
-                        "idade": idade_sim,
-                        "sexo_label": sx,
-                        "escolaridade": esc,
-                        "area_cbo": area,
-                        "cbo_4": row_c["cbo_4"],
+                        "municipio": row_m["municipio"], "idade": idade_sim, "sexo_label": sx,
+                        "escolaridade": esc, "area_cbo": row_c["area_cbo"], "cbo_4": row_c["cbo_4"],
                         "salario_mensal": round(sal_sim, 2),
-                        "peso": max(1, int(np.log1p(row_c["peso_cbo"]))),
                     })
 
     df_sint = pd.DataFrame(registros)
     features = ["municipio", "idade", "sexo_label", "escolaridade", "area_cbo"]
 
-    prep_clf = ColumnTransformer(
-        transformers=[
+    def _prep(cols_cat):
+        return ColumnTransformer([
             ("num", StandardScaler(), ["idade"]),
-            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), ["municipio", "sexo_label", "escolaridade", "area_cbo"]),
-        ]
-    )
-    clf = Pipeline([
-        ("prep", prep_clf),
-        ("model", RandomForestClassifier(n_estimators=50, max_depth=12, random_state=42, n_jobs=-1)),
-    ])
-    clf.fit(df_sint[features], df_sint["cbo_4"], model__sample_weight=df_sint["peso"])
+            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), cols_cat),
+        ])
 
-    features_reg = features + ["cbo_4"]
-    prep_reg = ColumnTransformer(
-        transformers=[
-            ("num", StandardScaler(), ["idade"]),
-            ("cat", OneHotEncoder(handle_unknown="ignore", sparse_output=False), ["municipio", "sexo_label", "escolaridade", "area_cbo", "cbo_4"]),
-        ]
-    )
-    reg = Pipeline([
-        ("prep", prep_reg),
-        ("model", RandomForestRegressor(n_estimators=50, max_depth=12, random_state=42, n_jobs=-1)),
-    ])
-    reg.fit(df_sint[features_reg], df_sint["salario_mensal"])
-
+    clf = Pipeline([("prep", _prep(features[:1] + features[2:])),
+                    ("model", RandomForestClassifier(n_estimators=50, max_depth=12, random_state=42, n_jobs=-1))])
+    clf.fit(df_sint[features], df_sint["cbo_4"])
+    reg = Pipeline([("prep", _prep(features[:1] + features[2:] + ["cbo_4"])),
+                    ("model", RandomForestRegressor(n_estimators=50, max_depth=12, random_state=42, n_jobs=-1))])
+    reg.fit(df_sint[features + ["cbo_4"]], df_sint["salario_mensal"])
     return clf, reg
 
 
 @st.cache_resource
-def carregar_modelos():
-    """Tenta carregar os .joblib; se houver conflito de versão Python/sklearn, treina em cache na hora."""
+def carregar_modelos() -> Tuple[Any, Any, str]:
+    """Carrega os .joblib. Devolve (classificador, regressor, origem)."""
     clf_path = os.path.join("models", "classificador_cbo_rs.joblib")
     reg_path = os.path.join("models", "regressor_salario_rs.joblib")
 
     if joblib is not None and os.path.exists(clf_path) and os.path.exists(reg_path):
         try:
-            return joblib.load(clf_path), joblib.load(reg_path)
-        except Exception:
-            pass
+            return joblib.load(clf_path), joblib.load(reg_path), "joblib"
+        except Exception as e:  # noqa: BLE001
+            log.error("Falha ao carregar modelos .joblib: %s", e)
 
     df_radar, df_resumo, _ = carregar_dados_apoio()
-    return _treinar_modelos_em_memoria(df_radar, df_resumo)
+    clf, reg = _treinar_modelos_em_memoria(df_radar, df_resumo)
+    return clf, reg, "contingencia"
+
+
+def _versao_mapeamento(origem: str) -> str:
+    if origem == "contingencia":
+        return "legado"
+    return carregar_metadados_modelos().get("mapeamento_area", "legado")
+
+
+# ==============================================================================
+# Opções dinâmicas para a interface
+# ==============================================================================
+def _cbos_do_modelo() -> List[str]:
+    clf, _, _ = carregar_modelos()
+    if clf is not None:
+        return [str(c).zfill(4) for c in clf.classes_]
+    _, df_resumo, _ = carregar_dados_apoio()
+    return sorted(df_resumo["cbo_4"].unique()) if not df_resumo.empty else []
+
+
+def obter_subcategorias(area: str) -> List[str]:
+    """Só as subcategorias que têm pelo menos uma ocupação coberta pelo modelo."""
+    presentes = {area_subcategoria_cbo(c)[1] for c in _cbos_do_modelo() if area_subcategoria_cbo(c)[0] == area}
+    return [TODAS_SUBCATEGORIAS] + [s for s in AREAS_SUBCATEGORIAS[area] if s in presentes]
+
+
+def obter_niveis(area: str, subcategoria: str) -> List[str]:
+    """Só os níveis hierárquicos que existem na área/subcategoria escolhida."""
+    niveis = set()
+    for c in _cbos_do_modelo():
+        a, s = area_subcategoria_cbo(c)
+        if a == area and (subcategoria == TODAS_SUBCATEGORIAS or s == subcategoria):
+            niveis.add(classificar_nivel_cbo(c))
+    return [TODOS_NIVEIS] + [n for n in NIVEIS_HIERARQUICOS[1:] if n in niveis]
 
 
 def obter_municipios_disponiveis() -> List[str]:
-    """Retorna os principais municípios do RS ordenados por volume de vagas."""
+    """Principais municípios do RS primeiro, depois os demais em ordem alfabética."""
     principais = [
-        "Porto Alegre",
-        "Caxias do Sul",
-        "Canoas",
-        "Pelotas",
-        "Santa Maria",
-        "Novo Hamburgo",
-        "Passo Fundo",
-        "Gravataí",
-        "São Leopoldo",
-        "Rio Grande",
-        "Bento Gonçalves",
-        "Erechim",
-        "Lajeado",
-        "Santa Cruz do Sul",
+        "Porto Alegre", "Caxias do Sul", "Canoas", "Pelotas", "Santa Maria", "Novo Hamburgo",
+        "Passo Fundo", "Gravataí", "São Leopoldo", "Rio Grande", "Bento Gonçalves", "Erechim",
+        "Lajeado", "Santa Cruz do Sul",
     ]
     df_radar, _, _ = carregar_dados_apoio()
     if not df_radar.empty and "municipio" in df_radar.columns:
         todos_rs = sorted(df_radar["municipio"].dropna().unique().tolist())
-        restantes = [m for m in todos_rs if m not in principais]
-        existentes_principais = [m for m in principais if m in todos_rs]
-        return existentes_principais + restantes
+        return [m for m in principais if m in todos_rs] + [m for m in todos_rs if m not in principais]
     return principais
 
 
 def obter_periodos_disponiveis() -> Dict[str, List[str]]:
-    """Lê dinamicamente os trimestres e meses reais presentes no arquivo .parquet."""
+    """Lê os trimestres e meses presentes no .parquet."""
     df_radar, _, _ = carregar_dados_apoio()
-    if not df_radar.empty and {"granularidade", "periodo"}.issubset(df_radar.columns):
-        trimestres = sorted(
-            df_radar[df_radar["granularidade"] == "Por Trimestre"]["periodo"].unique().tolist()
-        )
-        meses = sorted(
-            df_radar[df_radar["granularidade"] == "Mensal"]["periodo"].unique().tolist()
-        )
-        return {
-            "trimestres": trimestres if trimestres else ["2025-T4", "2026-T1", "2026-T2", "2026-T3"],
-            "meses": meses if meses else ["2026-08", "2026-09", "2026-10"],
-        }
+    padrao = {
+        "trimestres": ["2025-T2", "2025-T3", "2025-T4", "2026-T1", "2026-T2"],
+        "meses": [f"2025-{m:02d}" for m in range(5, 13)] + [f"2026-{m:02d}" for m in range(1, 5)],
+    }
+    if df_radar.empty or not {"granularidade", "periodo"}.issubset(df_radar.columns):
+        return padrao
+    tri = sorted(df_radar.loc[df_radar["granularidade"] == "Por Trimestre", "periodo"].unique().tolist())
+    mes = sorted(df_radar.loc[df_radar["granularidade"] == "Mensal", "periodo"].unique().tolist())
+    return {"trimestres": tri or padrao["trimestres"], "meses": mes or padrao["meses"]}
+
+
+# ==============================================================================
+# Estatísticas por ocupação e KPIs por área
+# ==============================================================================
+def _resumo_com_area() -> pd.DataFrame:
+    _, df_resumo, mapa_cbo = carregar_dados_apoio()
+    if df_resumo.empty:
+        return df_resumo
+    df = df_resumo.copy()
+    df["area"] = df["cbo_4"].apply(lambda c: area_subcategoria_cbo(c)[0])
+    df["ocupacao"] = df["cbo_4"].map(mapa_cbo).fillna("Ocupação CBO " + df["cbo_4"])
+    return df
+
+
+def _trimestres_completos(df: pd.DataFrame) -> List[str]:
+    return sorted(t for t in df["trimestre"].unique() if t not in TRIMESTRES_PARCIAIS)
+
+
+def _variacao_salarial(df: pd.DataFrame) -> Optional[float]:
+    """Variação % do salário médio de admissão entre os dois últimos trimestres completos."""
+    tri = _trimestres_completos(df)
+    if len(tri) < 2:
+        return None
+    def media(t):
+        sub = df[df["trimestre"] == t]
+        peso = sub["total_admissoes"].sum()
+        return float((sub["salario_medio"] * sub["total_admissoes"]).sum() / peso) if peso else None
+    atual, anterior = media(tri[-1]), media(tri[-2])
+    if not atual or not anterior:
+        return None
+    return round((atual - anterior) / anterior * 100, 1)
+
+
+def _estatisticas_cbo(cbo_4: str) -> Dict[str, Any]:
+    df = _resumo_com_area()
+    if df.empty:
+        return {"tendencia_salario_pct": None, "participacao_area_pct": None, "salario_observado": None}
+    sub = df[df["cbo_4"] == cbo_4]
+    if sub.empty:
+        return {"tendencia_salario_pct": None, "participacao_area_pct": None, "salario_observado": None}
+    area = sub["area"].iloc[0]
+    total_area = df.loc[df["area"] == area, "total_admissoes"].sum()
+    adm = sub["total_admissoes"].sum()
     return {
-        "trimestres": ["2025-T4", "2026-T1", "2026-T2", "2026-T3"],
-        "meses": ["2026-08", "2026-09", "2026-10"],
+        "tendencia_salario_pct": _variacao_salarial(sub),
+        "participacao_area_pct": round(adm / total_area * 100, 1) if total_area else None,
+        "salario_observado": round(float((sub["salario_medio"] * sub["total_admissoes"]).sum() / adm), 2) if adm else None,
     }
 
 
-def _calcular_estatisticas_cbo(cbo_4: str, df_resumo: pd.DataFrame) -> tuple[float, int]:
-    """Calcula a variação salarial entre os últimos trimestres e o saldo total de admissões da CBO."""
-    if df_resumo.empty:
-        return 3.5, 450
+def calcular_kpis_area(area: str) -> Dict[str, Any]:
+    """
+    KPIs da Grande Área para os cards da página inicial.
+    Base: resumo_cbo_rs.parquet (amostra de admissões das 40 ocupações mais frequentes no RS,
+    05/2025 a 04/2026). Por ser amostra, mostramos proporções e médias, não contagens absolutas.
+    """
+    df = _resumo_com_area()
+    if df.empty:
+        return {}
+    total_geral = df["total_admissoes"].sum()
+    sub = df[df["area"] == area]
+    if sub.empty or not total_geral:
+        return {}
 
-    sub = df_resumo[df_resumo["cbo_4"].astype(str).str.zfill(4) == cbo_4].sort_values("trimestre")
-    if sub.empty:
-        return 2.8, 320
+    adm_area = sub["total_admissoes"].sum()
+    por_cbo = (
+        sub.assign(massa=sub["salario_medio"] * sub["total_admissoes"])
+        .groupby(["cbo_4", "ocupacao"], as_index=False)
+        .agg(adm=("total_admissoes", "sum"), massa=("massa", "sum"))
+    )
+    por_cbo["salario"] = por_cbo["massa"] / por_cbo["adm"]
+    mais_contrata = por_cbo.sort_values("adm", ascending=False).iloc[0]
+    mais_paga = por_cbo.sort_values("salario", ascending=False).iloc[0]
 
-    total_adm = int(sub["total_admissoes"].sum())
-    if len(sub) >= 2:
-        sal_atual = float(sub.iloc[-1]["salario_medio"])
-        sal_ant = float(sub.iloc[-2]["salario_medio"])
-        variacao = round(((sal_atual - sal_ant) / sal_ant) * 100, 1) if sal_ant > 0 else 0.0
-    else:
-        variacao = 1.5
+    return {
+        "salario_medio": round(float(por_cbo["massa"].sum() / adm_area), 2),
+        "variacao_salarial_pct": _variacao_salarial(sub),
+        "trimestres_comparados": _trimestres_completos(sub)[-2:],
+        "participacao_pct": round(adm_area / total_geral * 100, 1),
+        "n_ocupacoes": int(por_cbo.shape[0]),
+        "mais_contrata_nome": mais_contrata["ocupacao"],
+        "mais_contrata_pct": round(mais_contrata["adm"] / adm_area * 100, 1),
+        "mais_paga_nome": mais_paga["ocupacao"],
+        "mais_paga_salario": round(float(mais_paga["salario"]), 2),
+    }
 
-    return variacao, total_adm
+
+# ==============================================================================
+# Inferência
+# ==============================================================================
+def _probabilidades_por_cbo(clf, perfil: Dict[str, Any], sexos: List[str], versao: str) -> np.ndarray:
+    """
+    Probabilidade de cada família CBO para o perfil.
+
+    O classificador recebe ``area_cbo`` como entrada. Para cada ocupação, usamos a
+    probabilidade calculada com a área *dessa ocupação* no formato em que o modelo foi
+    treinado (ver src/cbo_areas.py). Assim os modelos atuais (mapeamento legado) e os
+    futuros (mapeamento v2) funcionam com a mesma interface.
+    """
+    classes = [str(c).zfill(4) for c in clf.classes_]
+    area_modelo = [area_por_versao(c, versao) for c in classes]
+    areas_unicas = sorted(set(area_modelo))
+
+    linhas = [
+        {**perfil, "sexo_label": sx, "area_cbo": a}
+        for a in areas_unicas
+        for sx in sexos
+    ]
+    probs = clf.predict_proba(pd.DataFrame(linhas)).reshape(len(areas_unicas), len(sexos), len(classes)).mean(axis=1)
+    idx_area = {a: i for i, a in enumerate(areas_unicas)}
+    return np.array([probs[idx_area[area_modelo[j]], j] for j in range(len(classes))])
 
 
 def prever_perfil(dados_usuario: Dict[str, Any]) -> Dict[str, Any]:
     """
-    Executa a inferência real usando os modelos RandomForest do RS, filtrando em cascata:
-    1) Grande Área & Subcategoria (1 nível abaixo na CBO 2002)
-    2) Nível Hierárquico Alvo (6 camadas granuladas)
-    3) Modo Neutro contrafactual (mitigação de viés de gênero)
+    Inferência com os modelos RandomForest do RS, filtrando em cascata:
+    1) Grande Área → 2) Subcategoria → 3) Nível hierárquico.
+    Modo Neutro: calcula para os dois sexos e usa a média.
     """
     idade = int(dados_usuario.get("idade", 23))
     escolaridade = dados_usuario.get("escolaridade", "Superior Incompleto")
     municipio = dados_usuario.get("municipio", "Porto Alegre")
     area_interesse = dados_usuario.get("area_interesse", "Tecnologia e Dados")
-    subcategoria_alvo = dados_usuario.get("subcategoria", "Todas as subcategorias")
-    nivel_alvo = dados_usuario.get("nivel_hierarquico", "Todos os níveis (Automático)")
+    subcategoria_alvo = dados_usuario.get("subcategoria", TODAS_SUBCATEGORIAS)
+    nivel_alvo = dados_usuario.get("nivel_hierarquico", TODOS_NIVEIS)
     sexo = dados_usuario.get("sexo", "Feminino")
     modo_neutro = bool(dados_usuario.get("modo_neutro", False))
 
-    clf, reg = carregar_modelos()
-    _, df_resumo, mapa_cbo = carregar_dados_apoio()
+    clf, reg, origem = carregar_modelos()
+    _, _, mapa_cbo = carregar_dados_apoio()
+    if clf is None or reg is None:
+        return {"status": "sem_modelo", "top_ocupacoes": [], "aviso_filtro": "Modelos indisponíveis.",
+                "trilha": trilha_padrao("—", escolaridade, municipio, area_interesse), "gemini_ativo": False,
+                "origem_modelo": origem, "modo_neutro_aplicado": modo_neutro}
 
-    if clf is not None and reg is not None:
-        if modo_neutro:
-            df_in = pd.DataFrame([
-                {
-                    "municipio": municipio,
-                    "idade": idade,
-                    "sexo_label": "Feminino",
-                    "escolaridade": escolaridade,
-                    "area_cbo": area_interesse,
-                },
-                {
-                    "municipio": municipio,
-                    "idade": idade,
-                    "sexo_label": "Masculino",
-                    "escolaridade": escolaridade,
-                    "area_cbo": area_interesse,
-                },
-            ])
-            probs = clf.predict_proba(df_in).mean(axis=0).copy()
+    versao = _versao_mapeamento(origem)
+    sexos = ["Feminino", "Masculino"] if modo_neutro else [sexo]
+    perfil = {"municipio": municipio, "idade": idade, "escolaridade": escolaridade}
+
+    classes = np.array([str(c).zfill(4) for c in clf.classes_])
+    probs = _probabilidades_por_cbo(clf, perfil, sexos, versao)
+    areas_subs = [area_subcategoria_cbo(c) for c in classes]
+
+    # Filtro 1: Grande Área (sempre)
+    mascara = np.array([a == area_interesse for a, _ in areas_subs])
+    aviso_filtro = None
+
+    # Filtro 2: Subcategoria
+    if subcategoria_alvo != TODAS_SUBCATEGORIAS:
+        m_sub = mascara & np.array([s == subcategoria_alvo for _, s in areas_subs])
+        if m_sub.any():
+            mascara = m_sub
         else:
-            df_in = pd.DataFrame([
-                {
-                    "municipio": municipio,
-                    "idade": idade,
-                    "sexo_label": sexo,
-                    "escolaridade": escolaridade,
-                    "area_cbo": area_interesse,
-                }
-            ])
-            probs = clf.predict_proba(df_in)[0].copy()
+            aviso_filtro = f"Nenhuma ocupação do modelo em **{subcategoria_alvo}**. Mostrando toda a área."
 
-        classes = clf.classes_
-        aviso_filtro = None
+    # Filtro 3: Nível hierárquico
+    if nivel_alvo != TODOS_NIVEIS:
+        m_niv = mascara & np.array([classificar_nivel_cbo(c) == nivel_alvo for c in classes])
+        if m_niv.any():
+            mascara = m_niv
+        else:
+            aviso_filtro = f"Nenhuma ocupação do modelo no nível **{nivel_alvo}** para esse filtro. Mostrando todos os níveis."
 
-        # Passo 1: Filtro por Subcategoria (1 nível abaixo da Grande Área)
-        mascara_sub = np.ones(len(classes), dtype=bool)
-        if subcategoria_alvo != "Todas as subcategorias":
-            mascara_sub = np.array([
-                mapear_area_e_subcategoria(c)[1] == subcategoria_alvo for c in classes
-            ])
-            if mascara_sub.any():
-                probs = np.where(mascara_sub, probs, 0.0)
-                if probs.sum() > 0:
-                    probs = probs / probs.sum()
+    if not mascara.any():
+        mascara = np.ones(len(classes), dtype=bool)
+        aviso_filtro = "A área escolhida não tem ocupações no modelo. Mostrando todas as ocupações."
 
-        # Passo 2: Filtro por Nível Hierárquico respeitando a Subcategoria
-        if nivel_alvo != "Todos os níveis (Automático)":
-            mascara_nivel = np.array([classificar_nivel_cbo(c) == nivel_alvo for c in classes])
-            mascara_combinada = mascara_sub & mascara_nivel
+    probs = np.where(mascara, probs, 0.0)
+    if probs.sum() > 0:
+        probs = probs / probs.sum()
 
-            if mascara_combinada.any():
-                probs = np.where(mascara_combinada, probs, 0.0)
-                if probs.sum() > 0:
-                    probs = probs / probs.sum()
-            else:
-                niveis_disp = sorted({classificar_nivel_cbo(c) for c in classes[mascara_sub]})
-                aviso_filtro = (
-                    f"Não há ocupações registradas na base RS para **{subcategoria_alvo}** "
-                    f"no nível **{nivel_alvo}**. Exibindo os níveis disponíveis nesta subcategoria: "
-                    f"**{', '.join(niveis_disp)}**."
-                )
+    candidatos = [i for i in np.argsort(probs)[::-1] if mascara[i]][:5]
 
-        top5_idx = np.argsort(probs)[::-1][:5]
+    ocupacoes = []
+    for idx in candidatos:
+        cbo_cod = classes[idx]
+        linhas_reg = pd.DataFrame([
+            {**perfil, "sexo_label": sx, "area_cbo": area_por_versao(cbo_cod, versao), "cbo_4": cbo_cod}
+            for sx in sexos
+        ])
+        sal_est = float(reg.predict(linhas_reg).mean())
+        nome = mapa_cbo.get(cbo_cod, f"Ocupação CBO {cbo_cod}")
+        est = _estatisticas_cbo(cbo_cod)
+        ocupacoes.append({
+            "cbo_codigo": cbo_cod,
+            "ocupacao": f"{nome} (CBO {cbo_cod})",
+            "ocupacao_limpa": nome,
+            "subcategoria": areas_subs[idx][1],
+            "nivel_hierarquico": classificar_nivel_cbo(cbo_cod),
+            "probabilidade": round(float(probs[idx]), 4),
+            "salario_estimado": round(sal_est, 2),
+            "salario_observado": est["salario_observado"],
+            "tendencia_salario_pct": est["tendencia_salario_pct"],
+            "participacao_area_pct": est["participacao_area_pct"],
+        })
 
-        ocupacoes_reais = []
-        for idx in top5_idx:
-            cbo_cod = str(classes[idx]).zfill(4)
-            prob_val = float(probs[idx])
-            if prob_val <= 0 and len(ocupacoes_reais) > 0:
-                continue
-            nome_cbo = mapa_cbo.get(cbo_cod, f"Ocupação CBO {cbo_cod}")
-            _, subcat_cbo = mapear_area_e_subcategoria(cbo_cod)
-
-            if modo_neutro:
-                df_reg_in = pd.DataFrame([
-                    {
-                        "municipio": municipio,
-                        "idade": idade,
-                        "sexo_label": "Feminino",
-                        "escolaridade": escolaridade,
-                        "area_cbo": area_interesse,
-                        "cbo_4": cbo_cod,
-                    },
-                    {
-                        "municipio": municipio,
-                        "idade": idade,
-                        "sexo_label": "Masculino",
-                        "escolaridade": escolaridade,
-                        "area_cbo": area_interesse,
-                        "cbo_4": cbo_cod,
-                    },
-                ])
-                sal_est = float(reg.predict(df_reg_in).mean())
-            else:
-                df_reg_in = pd.DataFrame([
-                    {
-                        "municipio": municipio,
-                        "idade": idade,
-                        "sexo_label": sexo,
-                        "escolaridade": escolaridade,
-                        "area_cbo": area_interesse,
-                        "cbo_4": cbo_cod,
-                    }
-                ])
-                sal_est = float(reg.predict(df_reg_in)[0])
-
-            nivel_cbo = classificar_nivel_cbo(cbo_cod, salario_ref=sal_est)
-            tendencia_pct, total_vagas = _calcular_estatisticas_cbo(cbo_cod, df_resumo)
-
-            ocupacoes_reais.append({
-                "cbo_codigo": cbo_cod,
-                "ocupacao": f"{nome_cbo} (CBO {cbo_cod})",
-                "ocupacao_limpa": nome_cbo,
-                "subcategoria": subcat_cbo,
-                "nivel_hierarquico": nivel_cbo,
-                "probabilidade": round(prob_val, 4),
-                "salario_estimado": round(sal_est, 2),
-                "tendencia_salario_pct": tendencia_pct,
-                "saldo_vagas_12m": total_vagas,
-            })
-
-        texto_trilha, ia_ativa = gerar_trilha_habilidades(
-            ocupacao_principal=ocupacoes_reais[0]["ocupacao_limpa"],
-            escolaridade=escolaridade,
-            municipio=municipio,
-            nivel_hierarquico=ocupacoes_reais[0]["nivel_hierarquico"],
-            subcategoria=ocupacoes_reais[0]["subcategoria"],
-        )
-
-        return {
-            "status": "modelos_reais_rs",
-            "modo_neutro_aplicado": modo_neutro,
-            "aviso_filtro": aviso_filtro,
-            "top_ocupacoes": ocupacoes_reais,
-            "trilha_recomendada": texto_trilha,
-            "gemini_ativo": ia_ativa,
-        }
-
-    texto_trilha, ia_ativa = gerar_trilha_habilidades(
-        "Analista de Dados",
-        escolaridade,
-        municipio,
-        "Especialista Sênior (TI & Engenharia)",
-        "Desenvolvimento de Sistemas & Dados",
+    top1 = ocupacoes[0]
+    trilha, ia_ativa = gerar_trilha_habilidades(
+        ocupacao_principal=top1["ocupacao_limpa"],
+        escolaridade=escolaridade,
+        municipio=municipio,
+        area=area_interesse,
+        nivel_hierarquico=top1["nivel_hierarquico"],
+        subcategoria=top1["subcategoria"],
     )
+
     return {
-        "status": "fallback",
+        "status": "ok",
+        "origem_modelo": origem,
         "modo_neutro_aplicado": modo_neutro,
-        "aviso_filtro": None,
-        "top_ocupacoes": [
-            {
-                "cbo_codigo": "2124",
-                "ocupacao": "Analistas de tecnologia da informação (CBO 2124)",
-                "ocupacao_limpa": "Analistas de tecnologia da informação",
-                "subcategoria": "Desenvolvimento de Sistemas & Dados",
-                "nivel_hierarquico": "Especialista Sênior (TI & Engenharia)",
-                "probabilidade": 0.45,
-                "salario_estimado": 3200.00,
-                "tendencia_salario_pct": 5.4,
-                "saldo_vagas_12m": 1200,
-            }
-        ],
-        "trilha_recomendada": texto_trilha,
+        "aviso_filtro": aviso_filtro,
+        "top_ocupacoes": ocupacoes,
+        "trilha": trilha,
         "gemini_ativo": ia_ativa,
     }
 
 
-def buscar_demanda_reversa(
-    area_cbo: str,
-    granularidade: str = "Acumulado 12 Meses",
-    periodo: str = "Últimos 12 Meses",
-) -> List[Dict[str, Any]]:
-    """
-    Consulta a base real radar_agregado_rs.parquet filtrando área, granularidade e período.
-    """
+# ==============================================================================
+# Radar Reverso
+# ==============================================================================
+def buscar_demanda_reversa(area_cbo: str, granularidade: str = "Acumulado 12 Meses",
+                           periodo: str = "Últimos 12 Meses") -> List[Dict[str, Any]]:
+    """Filtra radar_agregado_rs.parquet por área, granularidade e período."""
     df_radar, _, _ = carregar_dados_apoio()
-
     if not df_radar.empty:
         filtro = df_radar[
             (df_radar["area_cbo"] == area_cbo)
             & (df_radar["granularidade"] == granularidade)
             & (df_radar["periodo"] == periodo)
         ].sort_values(by="indice_aquecimento", ascending=False)
-
         if not filtro.empty:
             return filtro.to_dict(orient="records")
-
-    return [
-        {
-            "municipio": "Porto Alegre",
-            "lat": -30.0346,
-            "lon": -51.2177,
-            "saldo_liquido": 1500,
-            "salario_medio_admissao": 3100.0,
-            "variacao_salarial_pct": 4.2,
-            "indice_aquecimento": 90.0,
-        }
-    ]
+    return []
 
 
 def buscar_serie_historica_rs(area_cbo: str) -> List[Dict[str, Any]]:
-    """
-    Agrega a evolução trimestral real do saldo de vagas e salário médio no RS para a área selecionada.
-    """
+    """Série trimestral do saldo e do salário médio de admissão (ponderado) para a área."""
     df_radar, _, _ = carregar_dados_apoio()
-
-    if not df_radar.empty:
-        sub = df_radar[
-            (df_radar["area_cbo"] == area_cbo)
-            & (df_radar["granularidade"] == "Por Trimestre")
-        ]
-        if not sub.empty:
-            hist = (
-                sub.groupby("periodo", as_index=False)
-                .agg(
-                    saldo_vagas=("saldo_liquido", "sum"),
-                    salario_medio_admissao=("salario_medio_admissao", "mean"),
-                )
-                .sort_values("periodo")
-            )
-            hist["salario_medio_admissao"] = hist["salario_medio_admissao"].round(2)
-            return hist.to_dict(orient="records")
-
-    return [
-        {"periodo": "2025-T4", "saldo_vagas": 2100, "salario_medio_admissao": 2950.0},
-        {"periodo": "2026-T1", "saldo_vagas": 1850, "salario_medio_admissao": 3020.0},
-    ]
-
-
-def buscar_evolucao_salario_escolaridade(area_cbo: str) -> List[Dict[str, Any]]:
-    """
-    Calcula a evolução trimestral do salário médio de entrada por grau de instrução no RS,
-    combinando a série real de admissões da área (radar_agregado_rs.parquet) com os
-    diferenciais de escolaridade observados no Novo CAGED (RS).
-    """
-    df_hist = pd.DataFrame(buscar_serie_historica_rs(area_cbo))
-    if df_hist.empty:
+    if df_radar.empty:
         return []
+    sub = df_radar[(df_radar["area_cbo"] == area_cbo) & (df_radar["granularidade"] == "Por Trimestre")].copy()
+    if sub.empty:
+        return []
+    peso = sub["admissoes"] if "admissoes" in sub.columns else sub["saldo_liquido"].clip(lower=1)
+    sub["massa"] = sub["salario_medio_admissao"] * peso
+    sub["peso"] = peso
+    hist = (
+        sub.groupby("periodo", as_index=False)
+        .agg(saldo_vagas=("saldo_liquido", "sum"), massa=("massa", "sum"), peso=("peso", "sum"))
+        .sort_values("periodo")
+    )
+    hist["salario_medio_admissao"] = (hist["massa"] / hist["peso"]).round(2)
+    hist["parcial"] = hist["periodo"].isin(TRIMESTRES_PARCIAIS)
+    return hist[["periodo", "saldo_vagas", "salario_medio_admissao", "parcial"]].to_dict(orient="records")
 
-    fatores_escolaridade = [
-        ("Fundamental Completo", 0.76),
-        ("Médio Completo", 0.89),
-        ("Superior Incompleto", 1.03),
-        ("Superior Completo", 1.34),
-        ("Pós-Graduação", 1.62),
+
+def buscar_salario_escolaridade(area_cbo: str) -> List[Dict[str, Any]]:
+    """
+    Salário estimado pelo regressor para cada escolaridade, nas ocupações da área
+    (perfil de referência: Porto Alegre, 23 anos, média dos dois sexos).
+    Substitui o gráfico anterior, que aplicava multiplicadores fixos.
+    """
+    clf, reg, origem = carregar_modelos()
+    if reg is None:
+        return []
+    versao = _versao_mapeamento(origem)
+    df = _resumo_com_area()
+    if df.empty:
+        return []
+    sub = df[df["area"] == area_cbo]
+    if sub.empty:
+        return []
+    pesos = sub.groupby("cbo_4")["total_admissoes"].sum()
+    escolaridades = ["Fundamental Completo", "Médio Completo", "Superior Incompleto", "Superior Completo", "Pós-Graduação"]
+    linhas = [
+        {"municipio": "Porto Alegre", "idade": 23, "sexo_label": sx, "escolaridade": esc,
+         "area_cbo": area_por_versao(c, versao), "cbo_4": c}
+        for esc in escolaridades for c in pesos.index for sx in ["Feminino", "Masculino"]
     ]
-
-    linhas = []
-    for _, row in df_hist.iterrows():
-        periodo = row["periodo"]
-        base_sal = float(row["salario_medio_admissao"])
-        for esc_nome, fator in fatores_escolaridade:
-            linhas.append({
-                "periodo": periodo,
-                "escolaridade": esc_nome,
-                "salario_medio": round(base_sal * fator, 2),
-            })
-    return linhas
+    df_in = pd.DataFrame(linhas)
+    df_in["pred"] = reg.predict(df_in)
+    df_in = df_in.groupby(["escolaridade", "cbo_4"], as_index=False)["pred"].mean()
+    df_in["peso"] = df_in["cbo_4"].map(pesos)
+    res = (
+        df_in.assign(massa=df_in["pred"] * df_in["peso"])
+        .groupby("escolaridade", as_index=False)
+        .agg(massa=("massa", "sum"), peso=("peso", "sum"))
+    )
+    res["salario_estimado"] = (res["massa"] / res["peso"]).round(2)
+    res["ordem"] = res["escolaridade"].map({e: i for i, e in enumerate(escolaridades)})
+    return res.sort_values("ordem")[["escolaridade", "salario_estimado"]].to_dict(orient="records")
 
 
 def buscar_distribuicao_hierarquica_rs(area_cbo: str) -> List[Dict[str, Any]]:
-    """
-    Agrega o volume real de admissões e a média salarial ponderada por nível hierárquico
-    granulado da CBO 2002 no RS a partir da base resumo_cbo_rs.parquet.
-    """
-    _, df_resumo, _ = carregar_dados_apoio()
-    if df_resumo.empty:
-        return [
-            {"nivel_hierarquico": "Operacional & Execução", "total_admissoes": 4200, "salario_medio": 2150.0},
-            {"nivel_hierarquico": "Técnico & Supervisão", "total_admissoes": 1800, "salario_medio": 3100.0},
-            {"nivel_hierarquico": "Analista & Nível Superior", "total_admissoes": 950, "salario_medio": 4650.0},
-            {"nivel_hierarquico": "Gerência Comercial & Operações", "total_admissoes": 350, "salario_medio": 7300.0},
-            {"nivel_hierarquico": "Especialista Sênior (TI & Engenharia)", "total_admissoes": 420, "salario_medio": 10400.0},
-        ]
-
-    df_tmp = df_resumo.copy()
-    df_tmp["cbo_4"] = df_tmp["cbo_4"].astype(str).str.zfill(4)
-    df_tmp["nivel_hierarquico"] = df_tmp.apply(
-        lambda r: classificar_nivel_cbo(r["cbo_4"], r["salario_medio"]), axis=1
-    )
-    df_tmp["area_cbo"] = df_tmp["cbo_4"].apply(lambda c: mapear_area_e_subcategoria(c)[0])
-
-    sub = df_tmp[df_tmp["area_cbo"] == area_cbo].copy()
+    """Participação nas admissões (amostra) e salário médio ponderado por nível hierárquico."""
+    df = _resumo_com_area()
+    if df.empty:
+        return []
+    sub = df[df["area"] == area_cbo].copy()
     if sub.empty:
-        sub = df_tmp.copy()
-
+        return []
+    sub["nivel_hierarquico"] = sub["cbo_4"].apply(classificar_nivel_cbo)
     sub["massa_salarial"] = sub["salario_medio"] * sub["total_admissoes"]
     agg = (
         sub.groupby("nivel_hierarquico", as_index=False)
-        .agg(
-            total_admissoes=("total_admissoes", "sum"),
-            massa_salarial=("massa_salarial", "sum"),
-        )
+        .agg(total_admissoes=("total_admissoes", "sum"), massa_salarial=("massa_salarial", "sum"))
         .sort_values("total_admissoes", ascending=False)
     )
     agg["salario_medio"] = (agg["massa_salarial"] / agg["total_admissoes"]).round(2)
-    return agg[["nivel_hierarquico", "total_admissoes", "salario_medio"]].to_dict(orient="records")
+    agg["participacao_pct"] = (agg["total_admissoes"] / agg["total_admissoes"].sum() * 100).round(1)
+    return agg[["nivel_hierarquico", "participacao_pct", "salario_medio"]].to_dict(orient="records")
 
 
-@st.cache_data(ttl=3600)
-def _listar_modelos_gemini_disponiveis(api_key: str) -> List[str]:
-    """Consulta via REST API quais modelos Gemini suportam generateContent na chave atual."""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
-    resp = requests.get(url, timeout=10)
+# ==============================================================================
+# IA generativa (Gemini) — plano de capacitação estruturado
+# ==============================================================================
+CONTEUDO_PADRAO_AREA = {
+    "Tecnologia e Dados": {
+        "competencias": ["Lógica de programação", "Modelagem de dados", "Versionamento com Git", "Resolução de problemas"],
+        "ferramentas": ["Python", "SQL", "Power BI", "Git/GitHub", "Excel"],
+    },
+    "Administração e Negócios": {
+        "competencias": ["Rotinas administrativas", "Atendimento ao cliente", "Organização e controle", "Comunicação escrita"],
+        "ferramentas": ["Excel", "Pacote Office", "ERP", "E-mail corporativo"],
+    },
+    "Engenharia e Indústria": {
+        "competencias": ["Normas de segurança (NRs)", "Leitura de desenho técnico", "Controle de qualidade", "Trabalho em equipe"],
+        "ferramentas": ["EPIs", "Instrumentos de medição", "Excel", "Ferramentas manuais e elétricas"],
+    },
+    "Saúde e Ciências Biológicas": {
+        "competencias": ["Biossegurança", "Acolhimento e humanização", "Registro de prontuário", "Trabalho em equipe multiprofissional"],
+        "ferramentas": ["Prontuário eletrônico", "Protocolos assistenciais", "Pacote Office"],
+    },
+    "Logística e Transporte": {
+        "competencias": ["Controle de estoque", "Roteirização", "Conferência de cargas", "Normas de segurança"],
+        "ferramentas": ["WMS/ERP", "Coletor de dados", "Excel", "Aplicativos de rota"],
+    },
+    "Comércio e Serviços": {
+        "competencias": ["Atendimento ao cliente", "Técnicas de venda", "Organização do ponto de venda", "Comunicação"],
+        "ferramentas": ["Sistema de caixa/PDV", "Excel", "Redes sociais para vendas"],
+    },
+}
+
+CURSOS_GRATUITOS_PADRAO = [
+    "Programa Senac de Gratuidade (PSG) — Senac-RS",
+    "Escola Virtual da Fundação Bradesco",
+    "Escola Virtual de Governo (EV.G / Enap)",
+]
+
+
+def trilha_padrao(ocupacao: str, escolaridade: str, municipio: str, area: str) -> Dict[str, Any]:
+    base = CONTEUDO_PADRAO_AREA.get(area, CONTEUDO_PADRAO_AREA["Comércio e Serviços"])
+    return {
+        "resumo": f"Caminho sugerido para {ocupacao} em {municipio}, a partir de {escolaridade.lower()}.",
+        "competencias": base["competencias"],
+        "ferramentas": base["ferramentas"],
+        "cursos": CURSOS_GRATUITOS_PADRAO,
+        "proximo_passo": "Monte um portfólio ou currículo com um projeto prático ligado a essa ocupação e "
+                         "candidate-se a vagas de estágio ou entrada na sua região.",
+    }
+
+
+_SCHEMA_TRILHA = {
+    "type": "OBJECT",
+    "properties": {
+        "resumo": {"type": "STRING"},
+        "competencias": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "ferramentas": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "cursos": {"type": "ARRAY", "items": {"type": "STRING"}},
+        "proximo_passo": {"type": "STRING"},
+    },
+    "required": ["resumo", "competencias", "ferramentas", "cursos", "proximo_passo"],
+}
+
+
+def _validar_trilha(dados: Any) -> Optional[Dict[str, Any]]:
+    """Garante o formato esperado e limita tamanhos (o texto vem de um modelo externo)."""
+    if not isinstance(dados, dict):
+        return None
+    def lista(chave, n):
+        v = dados.get(chave)
+        if not isinstance(v, list):
+            return []
+        return [str(x).strip()[:80] for x in v if str(x).strip()][:n]
+    trilha = {
+        "resumo": str(dados.get("resumo", "")).strip()[:240],
+        "competencias": lista("competencias", 5),
+        "ferramentas": lista("ferramentas", 6),
+        "cursos": lista("cursos", 3),
+        "proximo_passo": str(dados.get("proximo_passo", "")).strip()[:300],
+    }
+    if not trilha["competencias"] or not trilha["proximo_passo"]:
+        return None
+    return trilha
+
+
+def _obter_chave_gemini() -> Optional[str]:
+    chave = os.getenv("GEMINI_API_KEY")
+    if not chave:
+        try:
+            chave = st.secrets["GEMINI_API_KEY"]
+        except Exception:  # noqa: BLE001
+            chave = None
+    return chave.strip() if chave else None
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def _listar_modelos_gemini(api_key: str) -> List[str]:
+    """Modelos Gemini com generateContent disponíveis para a chave (chave vai no header)."""
+    resp = requests.get(
+        "https://generativelanguage.googleapis.com/v1beta/models",
+        headers={"x-goog-api-key": api_key},
+        timeout=10,
+    )
     resp.raise_for_status()
-    dados = resp.json()
-
     candidatos = []
-    for m in dados.get("models", []):
-        metodos = m.get("supportedGenerationMethods", [])
+    for m in resp.json().get("models", []):
         nome = m.get("name", "").replace("models/", "")
-        if "generateContent" in metodos and "gemini" in nome.lower():
-            if not any(x in nome.lower() for x in ["embedding", "image", "tts", "robotics", "computer-use"]):
+        if "generateContent" in m.get("supportedGenerationMethods", []) and "gemini" in nome.lower():
+            if not any(x in nome.lower() for x in ["embedding", "image", "tts", "robotics", "computer-use", "live", "audio"]):
                 candidatos.append(nome)
-
-    candidatos.sort(key=lambda x: (0 if "flash" in x else 1, x))
+    candidatos.sort(key=lambda x: (0 if "flash" in x else 1, "lite" in x, x))
     return candidatos
 
 
+@st.cache_data(ttl=3600, show_spinner=False)
 def gerar_trilha_habilidades(
     ocupacao_principal: str,
     escolaridade: str,
     municipio: str,
-    nivel_hierarquico: str = "Analista & Nível Superior",
-    subcategoria: str = "Todas as subcategorias",
-) -> tuple[str, bool]:
+    area: str,
+    nivel_hierarquico: str = "",
+    subcategoria: str = "",
+) -> Tuple[Dict[str, Any], bool]:
     """
-    Conecta diretamente via REST API do Google Gemini filtrando apenas modelos
-    que suportam generateContent na conta.
+    Pede ao Gemini um plano de capacitação em JSON (resumo, competências, ferramentas,
+    cursos, próximo passo). Se não houver chave ou a chamada falhar, devolve o plano padrão.
+    Erros vão para o log do servidor e nunca para a tela (evita expor a chave).
     """
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = _obter_chave_gemini()
     if not api_key:
-        try:
-            api_key = st.secrets["GEMINI_API_KEY"]
-        except Exception:
-            api_key = None
+        log.info("GEMINI_API_KEY não configurada; usando plano padrão.")
+        return trilha_padrao(ocupacao_principal, escolaridade, municipio, area), False
 
-    motivo_fallback = "Chave GEMINI_API_KEY não encontrada nos Secrets"
-
-    if api_key:
-        chave_limpa = api_key.strip()
-        prompt = (
-            f"Atue como um orientador de carreira focado no mercado do Rio Grande do Sul (ODS 8). "
-            f"Para um candidato com escolaridade '{escolaridade}' em '{municipio}' mirando a ocupação "
-            f"'{ocupacao_principal}' (subcategoria: {subcategoria}; nível hierárquico: {nivel_hierarquico}), "
-            f"liste em 3 tópicos curtos: 1) Competências técnicas essenciais para esse nível e nicho, "
-            f"2) Ferramentas mais pedidas na região e 3) Um passo prático imediato."
-        )
-
-        try:
-            modelos_tentar = _listar_modelos_gemini_disponiveis(chave_limpa)
-        except Exception as e:
-            modelos_tentar = ["gemini-2.0-flash", "gemini-2.5-flash", "gemini-1.5-flash"]
-            motivo_fallback = f"Falha ao listar modelos: {str(e)[:120]}"
-
-        erros_coletados = []
-        for modelo_id in modelos_tentar[:6]:
-            try:
-                url_gen = f"https://generativelanguage.googleapis.com/v1beta/models/{modelo_id}:generateContent?key={chave_limpa}"
-                payload = {"contents": [{"parts": [{"text": prompt}]}]}
-                resp = requests.post(url_gen, json=payload, timeout=15)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    texto = data["candidates"][0]["content"]["parts"][0]["text"]
-                    if texto:
-                        return texto, True
-                else:
-                    erros_coletados.append(f"{modelo_id}: HTTP {resp.status_code}")
-            except Exception as err_m:
-                erros_coletados.append(f"{modelo_id}: {type(err_m).__name__}")
-
-        if erros_coletados:
-            motivo_fallback = " | ".join(erros_coletados[:3])
-
-    fallback = (
-        f"**Plano de Ação Sugerido para {ocupacao_principal} — {nivel_hierarquico} ({municipio}):**\n"
-        f"- **Subcategoria / Nicho:** {subcategoria}\n"
-        "- **Competências Técnicas:** Domínio dos fundamentos operacionais/analíticos exigidos pela CBO e leitura de indicadores.\n"
-        "- **Ferramentas em Alta no RS:** Pacote Office/Excel Avançado, SQL/BI e ferramentas digitais colaborativas.\n"
-        "- **Próximo Passo Prático:** Estruturar um portfólio prático aplicado a problemas reais da região metropolitana ou do interior gaúcho.\n\n"
-        f"*(Diagnóstico técnico: {motivo_fallback})*"
+    prompt = (
+        "Você é um orientador de carreira para jovens universitários e recém-formados do Rio Grande do Sul "
+        "(ODS 8, meta 8.6). Responda em português do Brasil, de forma objetiva.\n"
+        f"Perfil: escolaridade '{escolaridade}', município '{municipio}'.\n"
+        f"Ocupação-alvo (CBO): '{ocupacao_principal}' — área '{area}', subcategoria '{subcategoria}', "
+        f"nível '{nivel_hierarquico}'.\n"
+        "Devolva JSON com: resumo (1 frase motivadora e realista, até 25 palavras); "
+        "competencias (4 itens curtos, até 4 palavras cada); ferramentas (4 a 6 nomes de ferramentas, "
+        "softwares ou certificações); cursos (até 3 cursos gratuitos ou de baixo custo de instituições "
+        "reconhecidas no Brasil, como Senac, Senai, Fundação Bradesco, Enap ou universidades públicas — "
+        "não invente nomes de cursos, prefira citar a instituição e o tema); proximo_passo (1 ação concreta "
+        "para fazer nesta semana, até 30 palavras)."
     )
-    return fallback, False
+    payload = {
+        "contents": [{"parts": [{"text": prompt}]}],
+        "generationConfig": {
+            "responseMimeType": "application/json",
+            "responseSchema": _SCHEMA_TRILHA,
+            "temperature": 0.4,
+        },
+    }
+
+    try:
+        modelos = _listar_modelos_gemini(api_key)[:4]
+    except Exception as e:  # noqa: BLE001
+        log.warning("Falha ao listar modelos Gemini: %s", type(e).__name__)
+        modelos = ["gemini-2.5-flash", "gemini-2.0-flash"]
+
+    for modelo_id in modelos:
+        try:
+            resp = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{modelo_id}:generateContent",
+                headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+                timeout=20,
+            )
+            if resp.status_code != 200:
+                log.warning("Gemini %s: HTTP %s", modelo_id, resp.status_code)
+                continue
+            texto = resp.json()["candidates"][0]["content"]["parts"][0]["text"]
+            trilha = _validar_trilha(json.loads(texto))
+            if trilha:
+                return trilha, True
+            log.warning("Gemini %s: resposta fora do formato esperado", modelo_id)
+        except Exception as e:  # noqa: BLE001
+            log.warning("Gemini %s: %s", modelo_id, type(e).__name__)
+
+    return trilha_padrao(ocupacao_principal, escolaridade, municipio, area), False
+
+
+def escapar(texto: Any) -> str:
+    """Escapa texto antes de inserir em HTML (conteúdo do Gemini é externo)."""
+    return html.escape(str(texto), quote=True)
