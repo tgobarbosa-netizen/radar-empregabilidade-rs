@@ -1,0 +1,2 @@
+mapeamento_area=v2
+competencias=2025-05..2026-04
