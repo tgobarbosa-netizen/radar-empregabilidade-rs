@@ -62,7 +62,7 @@ Gemini (ou plano padrão) ──► plano de capacitação em cards
 
 O Radar Reverso **não usa machine learning**: ele filtra e agrega dados já calculados.
 
-**Mapeamento de áreas.** A classificação de cada CBO em Grande Área fica em `src/cbo_areas.py`. A versão corrigida (`v2`) é usada na interface. Os modelos atuais foram treinados com a regra do notebook original (`legado`), e o app entrega a área no formato que cada modelo espera, conforme `models/metadata.json`.
+**Mapeamento de áreas.** A classificação de cada CBO em Grande Área fica em `src/cbo_areas.py`. Dados e modelos atuais usam a versão corrigida (`v2`). A regra do notebook original (`legado`) continua no módulo para reprodutibilidade, e o app entrega a área no formato que cada modelo espera, conforme `models/metadata.json`.
 
 **Tecnologias:** Python, Streamlit, Plotly, pandas, NumPy, scikit-learn, joblib, PyArrow, Google BigQuery (Base dos Dados) e API REST do Google Gemini.
 
@@ -72,20 +72,22 @@ Validação temporal: treino em 2025-T2 a 2026-T1 e teste em 2026-T2 (dados de 0
 
 | Modelo | Métrica | Valor |
 | :--- | :--- | :--- |
-| Classificador | Acurácia Top-1 | 50,2% |
-| Classificador | Acurácia Top-5 | 83,8% |
-| Classificador | F1 ponderado | 0,421 |
-| Regressor | MAE | R$ 297,54 |
-| Regressor | R² | 0,394 |
+| Classificador | Acurácia Top-1 | 46,3% |
+| Classificador | Acurácia Top-5 | 88,4% |
+| Classificador | F1 ponderado | 0,348 |
+| Regressor | MAE | R$ 300,77 |
+| Regressor | R² | 0,392 |
 
-Métricas registradas na execução de `notebooks/Busca_CAGED.ipynb`. O teste usa a área real da ocupação como entrada, como acontece no app quando o usuário escolhe a área.
+Métricas da execução de `pipeline/treino_modelos.py` em 09/12/2026, com o mapeamento de áreas corrigido (v2), também gravadas em `models/metadata.json`. O teste usa a área real da ocupação como entrada, como acontece no app quando o usuário escolhe a área. Como o app mostra 5 ocupações, a Top-5 é a métrica mais próxima do uso real.
+
+Na primeira versão (notebook original, mapeamento legado) os valores eram: Top-1 50,2%, Top-5 83,8%, F1 0,421, MAE R$ 297,54 e R² 0,394. A Top-1 caiu porque as áreas corrigidas agrupam ocupações mais parecidas entre si (Engenharia e Indústria, por exemplo, passou a ter 15), o que torna o primeiro lugar mais disputado; a Top-5 subiu.
 
 ## Dados e pipeline
 
 | Arquivo | Conteúdo |
 | :--- | :--- |
 | `data/radar_agregado_rs.parquet` | Indicadores por área, município e período (497 municípios, 6 áreas, 05/2025 a 04/2026). |
-| `data/resumo_cbo_rs.parquet` | Salário médio e admissões por trimestre para as 40 famílias CBO do modelo. |
+| `data/resumo_cbo_rs.parquet` | Salário médio e total de admissões por trimestre para as 40 famílias CBO mais frequentes do RS (as mesmas do modelo). |
 | `data/cbo_dicionario.csv` | Nomes das famílias ocupacionais da CBO 2002. |
 | `models/metadata.json` | Mapeamento de áreas usado no treino, versão do scikit-learn e métricas. |
 
@@ -93,8 +95,8 @@ Métricas registradas na execução de `notebooks/Busca_CAGED.ipynb`. O teste us
 
 ### Reproduzir os dados e os modelos
 
-- `notebooks/Busca_CAGED.ipynb` — notebook original (Colab) que gerou os arquivos atuais, com as saídas da execução.
-- `pipeline/etl_caged.py` — versão revisada do ETL: consulta o BigQuery e gera os `.parquet` e o dicionário CBO.
+- `notebooks/Busca_CAGED.ipynb` — notebook original (Colab) da primeira versão, com as saídas da execução.
+- `pipeline/etl_caged.py` — ETL revisado que gerou os arquivos atuais: consulta o BigQuery e gera os `.parquet` e o dicionário CBO.
 - `pipeline/treino_modelos.py` — treina, avalia e grava os modelos e o `metadata.json`.
 
 No Google Colab, a partir da raiz do repositório:
@@ -172,8 +174,8 @@ O app não pede nome, CPF ou e-mail e não grava o formulário em banco de dados
 
 - **A afinidade não é previsão de contratação.** É a saída do classificador, normalizada entre as ocupações da área escolhida.
 - **Cobertura de 40 famílias CBO.** Em Tecnologia e Dados há apenas uma (2124). Por isso a interface só mostra as subcategorias e os níveis com ocupações cobertas.
-- **Os modelos e o Radar Reverso atuais usam o mapeamento de áreas legado.** No Radar Reverso, por exemplo, "Logística e Transporte" reúne sobretudo o grupo CBO 52 (vendedores) e "Tecnologia e Dados" inclui engenheiros e técnicos (grupos 21 e 31). O Modo Estudante já usa o mapeamento corrigido. Rodar o pipeline revisado resolve as duas coisas.
-- **Saldo de vagas no Radar Reverso atual:** o notebook original descartou municípios com saldo ≤ 0, por isso não há valores negativos e os totais divergem entre as visões. O pipeline revisado mantém os negativos e adiciona a coluna `admissoes`.
+- **Mapeamento de áreas por regras da CBO:** as 40 famílias do modelo foram revisadas uma a uma; as demais seguem regras por grupo da CBO 2002 e podem ter classificações discutíveis.
+- **Amostra de treino:** os modelos usam uma amostra de 250 mil admissões (das cerca de 3,1 milhões de movimentações do período). Os KPIs e o Radar Reverso usam a base completa.
 - **Trimestres das pontas são parciais** (2025-T2 e 2026-T2). Os KPIs comparam só trimestres completos.
 - **O Modo Neutro não elimina todo viés:** o modelo continua treinado com a variável sexo.
 - **O plano gerado por IA não consulta dados de vagas** e pode conter imprecisões.
@@ -184,7 +186,7 @@ O app não pede nome, CPF ou e-mail e não grava o formulário em banco de dados
 - [x] Avaliar os modelos (acurácia Top-5, F1 e erro médio salarial)
 - [x] Corrigir a calibração do salário estimado
 - [x] Fixar as versões das dependências
-- [ ] Rodar o pipeline revisado (mapeamento v2 e saldo com negativos) e atualizar `data/` e `models/`
+- [x] Rodar o pipeline revisado (mapeamento v2 e saldo com negativos) e atualizar `data/` e `models/`
 - [ ] Ampliar a cobertura de famílias CBO
 
 ## Equipe
@@ -195,6 +197,6 @@ O app não pede nome, CPF ou e-mail e não grava o formulário em banco de dados
 | _Natã Cardoso_ | Modelagem Preditiva |
 | _Guilherme_ | Backend e IA Generativa |
 | _Guilherme Guimarães_ | Front-end e UX |
-| _Nome_ | Negócio (ODS), QA e Documentação |
+| _Pedro Cardoso_ | Negócio (ODS), QA e Documentação |
 
 Cronograma e divisão de sprints em [`docs/PLANO_DE_TRABALHO.md`](docs/PLANO_DE_TRABALHO.md).
