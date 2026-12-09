@@ -226,7 +226,7 @@ with tab1:
                     hover_data={"salario_estimado": ":.2f", "cbo_codigo": True},
                     category_orders={"ocupacao_limpa": df_top["ocupacao_limpa"].tolist()},
                 )
-                fig.update_layout(yaxis=dict(autorange="reversed"), height=330, xaxis_tickformat=".0%",
+                fig.update_layout(height=330, xaxis_tickformat=".0%",
                                   legend=dict(orientation="h", y=-0.25))
                 if not unica:
                     st.plotly_chart(fig, width="stretch")
@@ -401,5 +401,5 @@ with tab3:
         b.metric("Acurácia Top-5", f"{mc.get('acuracia_top5', 0) * 100:.1f}%")
         c.metric("F1 ponderado", f"{mc.get('f1_ponderado', 0):.3f}")
         d.metric("Erro médio do salário (MAE)", brl(mr.get("mae", 0)), help=f"R² = {mr.get('r2', 0):.3f}")
-        st.caption("Métricas registradas na execução do pipeline (notebooks/Busca_CAGED.ipynb). "
+        st.caption("Métricas gravadas em models/metadata.json pela última execução do pipeline (pipeline/treino_modelos.py). "
                    "O teste usa a área real da ocupação como entrada, como acontece quando o usuário escolhe a área.")
