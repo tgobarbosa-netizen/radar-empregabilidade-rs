@@ -1,10 +1,25 @@
 {
-  "mapeamento_area": "legado",
+  "mapeamento_area": "v2",
   "sklearn_versao": "1.7.2",
-  "observacao": "Modelos treinados com scikit-learn 1.6.1 no notebook notebooks/Busca_CAGED.ipynb e convertidos para 1.7.2 em 08/12/2026 sem alteração das previsões (diferença máxima ~1e-12). O mapeamento de áreas usado no treino é o 'legado' (src/cbo_areas.py: area_cbo_legado).",
-  "periodo_dados": "2025-05 a 2026-04",
-  "divisao_temporal": {"treino": ["2025-T2", "2025-T3", "2025-T4", "2026-T1"], "teste": ["2026-T2"]},
+  "divisao_temporal": {
+    "treino": [
+      "2025-T2",
+      "2025-T3",
+      "2025-T4",
+      "2026-T1"
+    ],
+    "teste": [
+      "2026-T2"
+    ]
+  },
   "n_classes": 40,
-  "metricas_classificador": {"acuracia_top1": 0.502, "acuracia_top5": 0.838, "f1_ponderado": 0.421},
-  "metricas_regressor": {"mae": 297.54, "r2": 0.394}
+  "metricas_classificador": {
+    "acuracia_top1": 0.463,
+    "acuracia_top5": 0.884,
+    "f1_ponderado": 0.348
+  },
+  "metricas_regressor": {
+    "mae": 300.77,
+    "r2": 0.392
+  }
 }
